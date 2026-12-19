@@ -1,0 +1,10 @@
+{
+  "name": "power-manager",
+  "build": { "dockerfile": "Containerfile" },
+  "remoteUser": "dev",
+  "customizations": {
+    "vscode": {
+      "extensions": ["task.vscode-task"]
+    }
+  }
+}

@@ -1,0 +1,4 @@
+/.task/
+
+# Rust build output
+/target/

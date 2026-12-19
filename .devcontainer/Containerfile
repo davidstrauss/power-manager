@@ -1,0 +1,17 @@
+FROM registry.fedoraproject.org/fedora:45
+
+# GNOME app toolchain (Rust + GTK4 + libadwaita, Meson), BlueZ D-Bus headers
+# for bluer, Flatpak tooling, and Task.
+RUN dnf install -y --setopt=install_weak_deps=False \
+        git unzip which findutils file gcc pkgconf-pkg-config \
+        rust cargo clippy rustfmt dbus-devel \
+        gtk4-devel libadwaita-devel gobject-introspection-devel \
+        python3 \
+        meson ninja-build blueprint-compiler gettext desktop-file-utils appstream \
+        glib2-devel \
+        flatpak flatpak-builder \
+        go-task \
+    && dnf clean all
+
+RUN useradd --uid 1000 --create-home dev
+USER dev
