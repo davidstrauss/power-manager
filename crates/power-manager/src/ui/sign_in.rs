@@ -134,8 +134,11 @@ impl SignInDialog {
         self.set_busy(false);
         imp.error_label.set_label(msg);
         imp.error_label.set_visible(true);
-        imp.error_label
-            .announce(msg, gtk::AccessibleAnnouncementPriority::High);
+        super::announce(
+            &*imp.error_label,
+            msg,
+            gtk::AccessibleAnnouncementPriority::High,
+        );
         imp.password_row.grab_focus();
     }
 }

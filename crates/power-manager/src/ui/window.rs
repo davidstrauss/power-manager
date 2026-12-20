@@ -502,7 +502,8 @@ impl Window {
                         .limits
                         .map(|l| travel::limits_spoken(&l, imp.this_computer.get().map(|t| t.port)))
                         .unwrap_or_default();
-                    self.announce(
+                    super::announce(
+                        self,
                         &format!("Travel mode limits applied. {spoken}"),
                         gtk::AccessibleAnnouncementPriority::Medium,
                     );
