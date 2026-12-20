@@ -10,6 +10,17 @@ You can sign in with your Anker account, or use it without one (guest mode).
 
 This is an unofficial project, not affiliated with Anker. What's done and what's planned is in [docs/ROADMAP.md](docs/ROADMAP.md). How the chargers talk, including what has and hasn't been confirmed on hardware, is in [docs/protocol/anker-prime.md](docs/protocol/anker-prime.md).
 
+## Screenshots
+
+<p>
+  <img src="docs/screenshots/charger-light.png" width="49%" alt="Power Manager's charger page in the light style: the laptop on port C1, marked as this computer, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port">
+  <img src="docs/screenshots/charger-dark.png" width="49%" alt="The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph">
+</p>
+
+<img src="docs/screenshots/travel-mode.png" width="640" alt="Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends">
+
+The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
+
 ## Build and run the app
 
 On Fedora Silverblue or any Flatpak system. Nothing gets installed on the host except Flatpaks. From the repository root:

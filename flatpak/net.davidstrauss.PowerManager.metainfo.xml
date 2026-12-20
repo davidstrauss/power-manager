@@ -26,6 +26,24 @@
     <name>David Strauss</name>
   </developer>
   <url type="homepage">https://github.com/davidstrauss</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Live power on each port, with the last 10 minutes as a graph</caption>
+      <image type="source" width="640" height="1560">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/charger-light.png</image>
+    </screenshot>
+    <screenshot environment="gnome:dark">
+      <caption>The charger page in the dark style</caption>
+      <image type="source" width="640" height="1560">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/charger-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Travel mode keeps the charger under an airplane seat outlet's limit</caption>
+      <image type="source" width="640" height="520">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/travel-mode.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The chargers in your Anker account</caption>
+      <image type="source" width="640" height="420">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/chargers.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <requires>
     <display_length compare="ge">360</display_length>
