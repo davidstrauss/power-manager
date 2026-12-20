@@ -29,7 +29,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 In order:
 
 1. **More A2687 settings** *(built in `5f373da`; port on/off, charging mode, screen-off, orientation and auto-rotate confirmed on hardware; the custom-profile power cap confirmed to hold a port under its limit; the app's new rows not yet opened)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
-2. **Travel mode:** keeps the charger under an airplane outlet's limit. Many in-seat outlets allow about 75 W and cut power when that's exceeded. The charger has no total-power setting, so travel mode sets per-port limits through the custom charging profile (protocol doc §16):
+2. **Travel mode** *(built in `e13bf05` and the airplane Wi-Fi commit after it; unit-tested, rendered headless; not yet run against the charger, under NetworkManager in the Flatpak, or on a flight)*: keeps the charger under an airplane outlet's limit. Many in-seat outlets allow about 75 W and cut power when that's exceeded. The charger has no total-power setting, so travel mode sets per-port limits through the custom charging profile (protocol doc §16):
    - **Two settings:** the laptop amount (default 45 W) and the total budget (default 65 W). The laptop amount must be between 15 W and the budget; the budget is at most 160 W.
    - **Laptop port** (the "This Computer" port): gets the laptop amount.
    - **Other ports:** whatever is left (budget minus laptop) is split evenly between the non-laptop ports that are switched on. A port switched off gets 0 W, and the remaining one gets the whole remainder.
@@ -39,11 +39,16 @@ In order:
    - **Preserves your own custom profile:** the custom profile stored on the charger (status `AB`) is saved before travel mode writes its limits, and restored, along with the previous charging mode, when travel mode ends.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
-   - **SSID list:** a built-in starter list of 21 major in-flight network names ([airplane-ssids.toml](../crates/power-manager/data/airplane-ssids.toml)), matched ignoring case and punctuation. Generic names such as "Panasonic" only ever offer travel mode. The list is editable, plus "Mark this network as an airplane".
-   - **Needs:**
-     - the custom-profile write from item 1, confirmed on hardware (the mode value is 2 or 4; sources disagree);
-     - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
-     - the Background portal.
+   - **SSID list:** a built-in starter list of 21 major in-flight network names ([airplane-ssids.toml](../crates/power-manager/data/airplane-ssids.toml)), matched ignoring case and punctuation. Generic names such as "Panasonic" only ever offer travel mode. An "Airplane Network" switch marks the current network as an airplane network, or unmarks it.
+   - **As built:**
+     - the limits are written as the custom profile with mode 2 and confirmed from status (`AA` = 2 and the `AB` watts match), not from the write's ack; a change waits 3 s to settle, and the app gives up after 3 failed writes or 4 writes for the same target;
+     - a laptop port that is switched off counts as not detected; with no other port on, the laptop port gets only its own amount;
+     - a change of which port is in use does not rewrite the limits;
+     - the saved profile is kept on disk (`travel-saved.json`) until it has been restored, so it survives a crash or restart;
+     - Wi-Fi is read from NetworkManager over the system bus every 20 s (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`); leaving an airplane network counts after 2 scans without it, and Undo holds until that network is left.
+   - **Follow-ups:**
+     - the Background portal, so Wi-Fi is checked while the window is closed (today only while the app runs);
+     - an editor for the SSID list beyond marking the current network.
 3. **Port history** *(built; awaiting a look in the app)*: a short graph of per-port power on the charger page.
 4. **Firmware check without sign-in** *(built in `e3b985f`: Anker accepts guest checks but returned empty answers for the A2687; awaiting a guest-versus-signed-in comparison)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
 5. **Firmware updates:**
