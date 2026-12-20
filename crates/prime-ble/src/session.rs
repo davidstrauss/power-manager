@@ -252,6 +252,12 @@ impl Session {
         &self.info
     }
 
+    /// The name the device advertised (the A2687 advertises its serial
+    /// number; some firmware a generic name), if BlueZ saw one.
+    pub fn advert_name(&self) -> Option<&str> {
+        self.link.advert_name()
+    }
+
     /// The link's ATT MTU. One write carries at most `att_mtu() - 3` bytes.
     pub fn att_mtu(&self) -> usize {
         self.link.mtu()

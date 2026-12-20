@@ -90,6 +90,8 @@ pub(crate) struct Link {
     write: Characteristic,
     write_op: WriteOp,
     mtu: usize,
+    /// The name the device advertised, as BlueZ last saw it.
+    advert_name: Option<String>,
     pub(crate) rx: mpsc::UnboundedReceiver<LinkEvent>,
 }
 
@@ -145,6 +147,7 @@ impl Link {
         let (session, adapter) = powered_adapter().await?;
         discover(&adapter, addr, opts.discover_timeout).await?;
         let device = adapter.device(addr).map_err(Error::bluetooth)?;
+        let advert_name = device.name().await.ok().flatten();
         let mut last_err = String::new();
         for _ in 0..3 {
             if device.is_connected().await.unwrap_or(false) {
@@ -194,6 +197,7 @@ impl Link {
             write,
             write_op,
             mtu,
+            advert_name,
             rx,
         })
     }
@@ -211,6 +215,11 @@ impl Link {
             .write_ext(raw, &req)
             .await
             .map_err(|e| Error::Bluetooth(format!("GATT write failed: {e}")))
+    }
+
+    /// The name the device advertised, if BlueZ saw one.
+    pub(crate) fn advert_name(&self) -> Option<&str> {
+        self.advert_name.as_deref()
     }
 
     /// The negotiated ATT MTU (23 if BlueZ did not report one).

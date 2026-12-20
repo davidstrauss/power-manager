@@ -390,10 +390,152 @@ pub fn identify_advert(services: &[u16], name: Option<&str>) -> Option<Advert> {
     Some(Advert::UnknownAnker)
 }
 
+/// Where a model identification came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clue {
+    /// The model code ("PN"), e.g. from the Anker account's device list.
+    Pn,
+    /// The serial number from the handshake's basic info (`00 29` `A4`),
+    /// by its prefix (AQLD, ASHD for the A2687).
+    Serial,
+    /// The name the device advertises, by its prefix.
+    AdvertName,
+}
+
+impl fmt::Display for Clue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Clue::Pn => "model code",
+            Clue::Serial => "serial number",
+            Clue::AdvertName => "advertised name",
+        })
+    }
+}
+
+/// What a connected device's session says about its model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Identity {
+    /// Every clue that names a model names this one; `from` lists them.
+    Model {
+        model: &'static Model,
+        from: Vec<Clue>,
+    },
+    /// A model code that is not in the registry: a model, but not one this
+    /// project knows.
+    Unlisted(String),
+    /// The clues name different models.
+    Conflict(Vec<(Clue, &'static Model)>),
+    /// Nothing names a model: an unknown serial prefix, a generic advert
+    /// name ("Charging") and no model code.
+    Unknown,
+}
+
+impl Identity {
+    /// The model, if exactly one was identified.
+    pub fn model(&self) -> Option<&'static Model> {
+        match self {
+            Identity::Model { model, .. } => Some(model),
+            _ => None,
+        }
+    }
+
+    /// Whether some clue positively names a model other than `code`.
+    pub fn names_other_than(&self, code: &str) -> bool {
+        match self {
+            Identity::Model { model, .. } => model.code != code,
+            Identity::Unlisted(_) => true,
+            Identity::Conflict(c) => c.iter().any(|(_, m)| m.code != code),
+            Identity::Unknown => false,
+        }
+    }
+}
+
+/// Identify a connected device from what the session knows: the model code
+/// if one is known, the serial number from basic info and the advertised
+/// name. A serial or name matches a model by its prefix
+/// ([`Model::name_prefixes`]; the A2687 advertises its serial). A clue that
+/// matches no model says nothing; a model code that is not in the registry
+/// is [`Identity::Unlisted`].
+pub fn identify_device(
+    pn: Option<&str>,
+    serial: Option<&str>,
+    advert_name: Option<&str>,
+) -> Identity {
+    let mut found: Vec<(Clue, &'static Model)> = Vec::new();
+    if let Some(pn) = pn.map(str::trim).filter(|p| !p.is_empty()) {
+        match Model::by_code(pn) {
+            Some(m) => found.push((Clue::Pn, m)),
+            None => return Identity::Unlisted(pn.to_ascii_uppercase()),
+        }
+    }
+    for (clue, text) in [(Clue::Serial, serial), (Clue::AdvertName, advert_name)] {
+        if let Some(text) = text {
+            if let Some(m) = MODELS.iter().find(|m| m.matches_name(text)) {
+                found.push((clue, m));
+            }
+        }
+    }
+    match found.first() {
+        None => Identity::Unknown,
+        Some((_, first)) if found.iter().all(|(_, m)| m.code == first.code) => Identity::Model {
+            model: first,
+            from: found.iter().map(|(c, _)| *c).collect(),
+        },
+        Some(_) => Identity::Conflict(found),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn devices() {
+        // The user's charger.
+        let id = identify_device(None, Some("AQLDJW61G20701274"), Some("Charging"));
+        assert_eq!(id.model().map(|m| m.code), Some("A2687"));
+        assert_eq!(id.model().map(|m| m.support), Some(SupportLevel::Supported));
+        assert_eq!(
+            id,
+            Identity::Model {
+                model: a2687(),
+                from: vec![Clue::Serial]
+            }
+        );
+        // Public A2687 captures; the advert name alone.
+        let id = identify_device(None, None, Some("ASHDJVV1F52301602"));
+        assert_eq!(id.model().map(|m| m.code), Some("A2687"));
+        let id = identify_device(Some("a2687"), Some("AQLD1"), Some("AQLD1"));
+        assert_eq!(
+            id,
+            Identity::Model {
+                model: a2687(),
+                from: vec![Clue::Pn, Clue::Serial, Clue::AdvertName]
+            }
+        );
+        // Nothing names a model.
+        for (serial, name) in [
+            (None, None),
+            (Some("ZZZZ123"), Some("Charging")),
+            (Some(""), Some("")),
+        ] {
+            assert_eq!(identify_device(None, serial, name), Identity::Unknown);
+            assert!(!identify_device(None, serial, name).names_other_than("A2687"));
+        }
+        // A model code wins over nothing and conflicts with an A2687 serial.
+        let id = identify_device(Some("A2345"), Some("ZZZZ"), None);
+        assert_eq!(id.model().map(|m| m.code), Some("A2345"));
+        assert!(id.names_other_than("A2687"));
+        let id = identify_device(Some("A2345"), Some("AQLDJW61G20701274"), None);
+        assert!(matches!(id, Identity::Conflict(ref c) if c.len() == 2));
+        assert!(id.names_other_than("A2687"));
+        assert_eq!(id.model(), None);
+        // A code the registry does not know.
+        let id = identify_device(Some(" a9999 "), Some("AQLD1"), None);
+        assert_eq!(id, Identity::Unlisted("A9999".into()));
+        assert!(id.names_other_than("A2687"));
+    }
 
     #[test]
     fn codes_are_unique_and_found() {
