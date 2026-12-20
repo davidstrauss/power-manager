@@ -227,10 +227,10 @@ async fn login(dir: &Path, a: LoginArgs, verbose: bool) -> CmdResult {
     let (region, country) = region_and_country(a.region, a.country.as_deref())?;
     let email = match a.email {
         Some(e) => e,
-        None => prompt_line("Anker account e-mail: ")?,
+        None => prompt_line("Anker account email: ")?,
     };
     if !email.contains('@') {
-        return Err(fail("that does not look like an e-mail address"));
+        return Err(fail("that does not look like an email address"));
     }
     let password = rpassword::prompt_password("Anker password (not echoed): ")
         .map_err(|e| fail(format!("cannot read the password: {e}")))?;
@@ -332,7 +332,7 @@ fn status(dir: &Path) -> CmdResult {
         Some(s) => {
             println!("Session:    {}", session::session_path(dir).display());
             println!("Account ID: {}", s.user_id);
-            println!("E-mail:     {}", redact::email(&s.email));
+            println!("Email:      {}", redact::email(&s.email));
             println!(
                 "Server:     {} (region {}, country {})",
                 s.region.base_url(),
@@ -577,7 +577,7 @@ async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome,
     {
         println!(
             "\nNote: Anker accepted the guest request but returned an empty answer (no current version, no \
-             package). In tests (2026-12-20) guest checks for an A2687 always came back this way, even with \
+             package). In tests (December 20, 2026) guest checks for an A2687 always came back this way, even with \
              --version 1.0.0.0, so an empty guest answer does not prove the firmware is current. A signed-in \
              `anker-fw check {sn}` is the authoritative answer."
         );

@@ -1042,7 +1042,7 @@ pub mod picture {
         let format = reader.format();
         if format.is_none() {
             return Err(
-                "unknown picture format (PNG, JPEG, GIF, BMP and WebP are supported)".into(),
+                "unknown picture format (PNG, JPEG, GIF, BMP, and WebP are supported)".into(),
             );
         }
         let mut decoder = reader

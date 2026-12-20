@@ -82,11 +82,11 @@ impl ApiError {
             10004 => "item not found (wrong serial number, or the device is on the other region)",
             21105 => "server busy; retry later",
             26050..=26055 => {
-                "Anker wants an e-mail verification code for this login; log in once in the official app on this network, then retry"
+                "Anker wants an email verification code for this login; log in once in the official app on this network, then retry"
             }
             26070 => "the server rejected our ECDH public key; report this with -v output",
             26108 | 26156 => {
-                "wrong e-mail or password (or the account is on the other region: try --region eu / --region com)"
+                "wrong email or password (or the account is on the other region: try --region eu / --region com)"
             }
             100053 => "too many attempts; wait before retrying",
             160003 => "no permission: only the device owner's account can do this",
@@ -112,7 +112,7 @@ impl Error {
         }
         match self {
             Error::Http { status: 401, .. } | Error::Http { status: 403, .. } => {
-                "unauthorized: the session token is missing, expired or for the other region; run `anker-fw login` (check --region)".into()
+                "unauthorized: the session token is missing, expired, or for the other region; run `anker-fw login` (check --region)".into()
             }
             Error::Http { status: 404, .. } => {
                 "endpoint or object not found; check the serial number and region, rerun with -v".into()
@@ -156,7 +156,7 @@ mod tests {
                 trace_id: Some("t".into()),
             }),
         };
-        assert!(e.hint().contains("wrong e-mail or password"));
+        assert!(e.hint().contains("wrong email or password"));
         assert_eq!(
             e.to_string(),
             "Anker API error on u: code 26108: bad [trace_id t]"

@@ -154,7 +154,7 @@ pub fn connect_refusal(model: Option<&str>) -> Option<String> {
             m.name, m.code
         )),
         (None, _) => {
-            Some("This device's model is not recognised, so the app does not connect to it.".into())
+            Some("This device's model is not recognized, so the app does not connect to it.".into())
         }
     }
 }
@@ -1499,7 +1499,7 @@ async fn flash(
         let p = t.progress();
         match outcome {
             ota::Outcome::Aborted => Err(format!(
-                "Cancelled at packet {} of {}. {}",
+                "Canceled at packet {} of {}. {}",
                 p.acked,
                 p.total,
                 update::AFTER_STOP
@@ -1565,7 +1565,7 @@ async fn flash(
     let was = before.firmware.as_deref().unwrap_or("?");
     match after.and_then(|a| a.firmware) {
         None => Err(
-            "The update was sent, but the charger could not be read afterwards. Leave \
+            "The update was sent, but the charger could not be read afterward. Leave \
                      it plugged in, then open it again to see its version."
                 .into(),
         ),
@@ -1664,7 +1664,7 @@ async fn send_picture(
         match outcome {
             screensaver::Outcome::Aborted => {
                 return Err(format!(
-                    "Cancelled at chunk {} of {}. {}",
+                    "Canceled at chunk {} of {}. {}",
                     p.acked,
                     p.total,
                     update::PICTURE_AFTER_STOP
@@ -2640,10 +2640,10 @@ mod tests {
                 "{why}"
             );
         }
-        assert!(connect_refusal(None).unwrap().contains("not recognised"));
+        assert!(connect_refusal(None).unwrap().contains("not recognized"));
         assert!(connect_refusal(Some("A1722"))
             .unwrap()
-            .contains("not recognised"));
+            .contains("not recognized"));
     }
 
     #[test]

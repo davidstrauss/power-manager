@@ -53,7 +53,7 @@ impl AirplaneDialog {
             .title("Your Networks")
             .description(
                 "Wi-Fi names you add count as airplane networks. Matching ignores case, \
-                 spaces and punctuation, and your entry wins over a built-in name.",
+                 spaces, and punctuation, and your entry wins over a built-in name.",
             )
             .build();
         let add = gtk::Button::builder()
@@ -65,10 +65,10 @@ impl AirplaneDialog {
                     .build(),
             )
             .valign(gtk::Align::Center)
-            .tooltip_text("Add a Network")
+            .tooltip_text("Add a network")
             .build();
         add.add_css_class("flat");
-        add.update_property(&[gtk::accessible::Property::Label("Add a Network")]);
+        add.update_property(&[gtk::accessible::Property::Label("Add a network")]);
         user_group.set_header_suffix(Some(&add));
         page.add(&user_group);
 
@@ -236,7 +236,7 @@ impl AirplaneDialog {
             Some(_) => ("Edit Airplane Network", "_Save"),
             None => ("Add Airplane Network", "_Add"),
         };
-        let hint = "Matching ignores case, spaces and punctuation.";
+        let hint = "Matching ignores case, spaces, and punctuation.";
         let d = adw::AlertDialog::new(Some(heading), Some(hint));
         let name_row = adw::EntryRow::builder()
             .title("Network Name")

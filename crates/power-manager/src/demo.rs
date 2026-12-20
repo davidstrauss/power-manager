@@ -865,7 +865,7 @@ impl Demo {
                 Some(finished(
                     false,
                     format!(
-                        "Cancelled at {} of {total}. {what}",
+                        "Canceled at {} of {total}. {what}",
                         sent(step.saturating_sub(1))
                     ),
                 ))

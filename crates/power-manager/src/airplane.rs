@@ -101,7 +101,7 @@ impl NameProblem {
         match self {
             NameProblem::Empty => "Type the network's name.".into(),
             NameProblem::Duplicate(other) => {
-                format!("“{other}” is already in your list. Matching ignores case, spaces and punctuation.")
+                format!("“{other}” is already in your list. Matching ignores case, spaces, and punctuation.")
             }
         }
     }

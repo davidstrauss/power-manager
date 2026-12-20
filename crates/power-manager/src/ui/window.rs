@@ -1819,7 +1819,7 @@ impl Window {
             Some(
                 "First reset the charger's Bluetooth: hold its button for about 7 seconds. \
                  Then choose Pair.\n\nPairing binds the charger to this computer. The Anker \
-                 phone app cannot connect to it afterwards until you reset it again and add \
+                 phone app cannot connect to it afterward until you reset it again and add \
                  it there.",
             ),
         );

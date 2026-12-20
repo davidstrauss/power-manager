@@ -137,7 +137,7 @@ impl ChargerEntry {
         let mut parts = Vec::new();
         match &self.model {
             Some(m) => parts.push(m.clone()),
-            None if self.source == Source::Nearby => parts.push("Model not recognised".into()),
+            None if self.source == Source::Nearby => parts.push("Model not recognized".into()),
             None => {}
         }
         if let Some(s) = &self.serial {
@@ -417,7 +417,7 @@ impl ConnState {
                     false,
                 ),
                 IdentityKind::Guest => v(
-                    "Not Paired With This Computer",
+                    "Not Paired with This Computer",
                     "The charger is bound to another ID, such as an Anker account. To use it \
                      without an account, pair it with this computer. Pairing takes it away from \
                      the Anker phone app until you reset it again."
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(e[4].model.as_deref(), Some("A1340"));
         assert_eq!(e[5].name, "Charging");
         assert_eq!(e[5].serial, None);
-        assert!(e[5].subtitle().starts_with("Model not recognised"));
+        assert!(e[5].subtitle().starts_with("Model not recognized"));
         assert_eq!(e[6].name, "Anker device");
         // a paired entry that names another model is not opened either
         let paired = [PairedCharger {

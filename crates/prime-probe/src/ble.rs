@@ -145,7 +145,7 @@ pub async fn discover_until_found(
         Ok(())
     } else {
         Err(format!(
-            "{addr} not seen within {}s: is the charger powered, in range, and NOT connected to the phone app?",
+            "{addr} not seen within {} s: is the charger powered, in range, and NOT connected to the phone app?",
             limit.as_secs()
         )
         .into())

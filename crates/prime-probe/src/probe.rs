@@ -1054,7 +1054,7 @@ impl Probe {
     /// `forced` or chosen from the negotiation flags.
     async fn flow_plain(&mut self, forced: Option<Scheme>) -> Result<(), Fail> {
         println!();
-        println!("=== plaintext handshake (doc flavour, A2 = user ID) ===");
+        println!("=== plaintext handshake (doc flavor, A2 = user ID) ===");
         let t1 = now();
         let uid = self.user_id.clone();
 

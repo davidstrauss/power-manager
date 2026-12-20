@@ -130,7 +130,7 @@ fn print_plan(plans: &[ImagePlan], cfg: &OtaConfig) {
         }
     }
     println!(
-        "  then wait for the 04 06 result push, wait for the reboot, reconnect and read the version"
+        "  then wait for the 04 06 result push, wait for the reboot, reconnect, and read the version"
     );
     println!(
         "  estimated time: {} of pacing alone, plus acknowledgements and about a minute for the reboot",
@@ -221,7 +221,7 @@ fn confirm(serial: &str) -> Result<Confirmed, Fail> {
         })
     } else {
         Err(Fail(
-            "cancelled: the serial number did not match; nothing was sent".into(),
+            "canceled: the serial number did not match; nothing was sent".into(),
             1,
         ))
     }
@@ -385,7 +385,7 @@ fn print_event(e: &Event, t: &Transfer, shown: &mut u32) {
             let pct = u32::from(*next) * 100 / u32::from((*total).max(1));
             if pct >= *shown + PROGRESS_STEP || next == total {
                 *shown = pct - pct % PROGRESS_STEP;
-                println!("  {}: {next}/{total} packets ({pct} %)", kind(*image));
+                println!("  {}: {next}/{total} packets ({pct}%)", kind(*image));
             }
         }
         Event::StaleAck { .. } => {}
@@ -400,7 +400,7 @@ fn print_event(e: &Event, t: &Transfer, shown: &mut u32) {
         Event::ImageDone { image } => println!("  {}: every packet acknowledged", kind(*image)),
         Event::DevicePush(p) => println!(
             "  charger: progress {}, result {}",
-            p.progress.map(|v| format!("{v} %")).unwrap_or("-".into()),
+            p.progress.map(|v| format!("{v}%")).unwrap_or("-".into()),
             p.result.map(|v| v.to_string()).unwrap_or("-".into())
         ),
     }
@@ -528,7 +528,7 @@ async fn report(
     };
     let Some(after) = after else {
         return Err(Fail(
-            "RESULT: the transfer finished, but the charger could not be read afterwards. Leave \
+            "RESULT: the transfer finished, but the charger could not be read afterward. Leave \
              it plugged in, then run `prime-ctl status` to see its version."
                 .into(),
             1,

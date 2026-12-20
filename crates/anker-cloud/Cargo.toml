@@ -3,7 +3,7 @@ name = "anker-cloud"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Read-only client for Anker's ankerpower-api cloud: login, device list, OTA check and verified firmware download"
+description = "Read-only client for Anker's ankerpower-api cloud: login, device list, OTA check, and verified firmware download"
 publish = false
 
 [dependencies]

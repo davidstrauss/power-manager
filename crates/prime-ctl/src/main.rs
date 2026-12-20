@@ -343,11 +343,11 @@ implementations, one of them tested on an A2687 with module firmware v0.0.5.2.
 It writes one of the charger's four picture slots (the oldest is replaced) and
 touches nothing else.
 
-The picture (PNG, JPEG, GIF, BMP or WebP) is turned upright per its EXIF
+The picture (PNG, JPEG, GIF, BMP, or WebP) is turned upright per its EXIF
 orientation, made square (--fit crop: the middle square; --fit letterbox: the
 whole picture on black), scaled to 240x240 and encoded as a baseline JPEG.
 --preview FILE writes that JPEG, decoded again, as a PNG, so you can check
-colours and orientation first.
+colors and orientation first.
 
   prime-ctl screensaver upload photo.jpg --dry-run --preview out.png
   prime-ctl screensaver upload photo.jpg AA:BB:CC:DD:EE:FF --user-id ID --dry-run
@@ -360,7 +360,7 @@ and the 02 21 chunks, then reads status until E1 shows the new picture id.
 --yes is required until one upload has worked.
 
 Exit codes: 0 = done (the picture is on screen; dry run: it converts);
-1 = refused, failed or not confirmed; 2 = setup problem (files, Bluetooth).";
+1 = refused, failed, or not confirmed; 2 = setup problem (files, Bluetooth).";
 
 const OTA_ABOUT: &str = "\
 Firmware update for the Anker A2687 over Bluetooth (protocol doc §7.4).
@@ -388,7 +388,7 @@ close the program. Ctrl-C stops sending at once; no abort command is known,
 so the charger is left to time out.
 
 Exit codes: 0 = done (dry run: every check passed); 1 = refused, failed or
-cancelled; 2 = setup problem (files, Bluetooth).";
+canceled; 2 = setup problem (files, Bluetooth).";
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -567,7 +567,7 @@ fn print_status(st: &a2687::Status) {
         .unwrap_or_else(|| "-".into());
     println!("  firmware        {fw}");
     match st.brightness {
-        Some(b) => println!("  brightness      {b} %"),
+        Some(b) => println!("  brightness      {b}%"),
         None => println!("  brightness      -"),
     }
     println!(
@@ -834,9 +834,9 @@ async fn brightness_flow(s: &mut Session, percent: Brightness) -> Result<(), Fai
     let before = read_status(s).await?.brightness;
     println!(
         "brightness before: {}",
-        before.map(|b| format!("{b} %")).unwrap_or("unknown".into())
+        before.map(|b| format!("{b}%")).unwrap_or("unknown".into())
     );
-    println!("writing 02 04 brightness {} % ...", percent.percent());
+    println!("writing 02 04 brightness {}% ...", percent.percent());
     let ack = s
         .request(
             FUNCTION_TELEMETRY,
@@ -866,7 +866,7 @@ async fn brightness_flow(s: &mut Session, percent: Brightness) -> Result<(), Fai
     match verdict(before, percent.percent(), st.brightness) {
         Verdict::Applied { changed: true } => {
             println!(
-                "RESULT: A9 changed {} -> {} %: the brightness write works.",
+                "RESULT: A9 changed {} -> {}%: the brightness write works.",
                 before.map(|b| b.to_string()).unwrap_or("?".into()),
                 percent.percent()
             );
@@ -874,14 +874,14 @@ async fn brightness_flow(s: &mut Session, percent: Brightness) -> Result<(), Fai
         }
         Verdict::Applied { changed: false } => {
             println!(
-                "RESULT: A9 is {} %, but it already was; pick a different value to see a change.",
+                "RESULT: A9 is {}%, but it already was; pick a different value to see a change.",
                 percent.percent()
             );
             Ok(())
         }
         Verdict::NotApplied { now } => Err(Fail(
             format!(
-                "RESULT: A9 did not change to {} % (before {}, after {}).",
+                "RESULT: A9 did not change to {}% (before {}, after {}).",
                 percent.percent(),
                 before.map(|b| b.to_string()).unwrap_or("?".into()),
                 now.map(|b| b.to_string()).unwrap_or("?".into())
@@ -927,7 +927,7 @@ async fn cmd_bind(
 ) -> Result<(), Fail> {
     if !yes {
         return Err(Fail(
-            "bind re-binds the charger to the given ID: afterwards the Anker phone app (and any \
+            "bind re-binds the charger to the given ID: afterward the Anker phone app (and any \
              other ID) is refused until the charger is reset and paired again.\n\
              Reset the charger's Bluetooth first (hold its button for about 7 seconds), then \
              re-run with --yes-rebind."

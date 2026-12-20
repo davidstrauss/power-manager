@@ -1,6 +1,6 @@
 [package]
 name = "prime-ctl"
-description = "Minimal A2687 control CLI: status snapshot, screen brightness and explicit, experimental bind, firmware update and screensaver upload"
+description = "Minimal A2687 control CLI: status snapshot, screen brightness, and explicit, experimental bind, firmware update, and screensaver upload"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

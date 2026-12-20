@@ -49,7 +49,7 @@ impl FromStr for Port {
         let t = t.strip_prefix('C').unwrap_or(&t);
         match t.parse::<usize>() {
             Ok(n @ 1..=PORT_COUNT) => Ok(Port((n - 1) as u8)),
-            _ => Err(format!("{s:?} is not a port (C1, C2 or C3)")),
+            _ => Err(format!("{s:?} is not a port (C1, C2, or C3)")),
         }
     }
 }

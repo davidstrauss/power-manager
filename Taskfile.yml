@@ -7,7 +7,7 @@ tasks:
       - cargo build -p prime-probe
 
   ctl:build:
-    desc: Build prime-ctl (status, brightness and experimental bind for the A2687)
+    desc: Build prime-ctl (status, brightness, and experimental bind for the A2687)
     cmds:
       - cargo build -p prime-ctl
 
@@ -22,7 +22,7 @@ tasks:
       - cargo run -p power-manager
 
   app:demo:
-    desc: Run the Power Manager GTK app in demo mode (a fake charger; no Bluetooth, keyring or network)
+    desc: Run the Power Manager GTK app in demo mode (a fake charger; no Bluetooth, keyring, or network)
     cmds:
       - cargo run -p power-manager -- --demo
 

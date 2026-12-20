@@ -8,8 +8,8 @@
   <description>
     <p>
       Power Manager connects to Anker Prime chargers over Bluetooth and shows what
-      each USB-C port is delivering: whether it is active, its voltage, current and
-      power, and the charger's total output. It can also set the charger's screen
+      each USB-C port is delivering: whether it is active, its voltage, current,
+      and power, and the charger's total output. It can also set the charger's screen
       brightness, and can mark the port that powers this computer.
     </p>
     <p>
@@ -93,8 +93,8 @@
   <releases>
     <release version="0.1.0" date="2026-12-20">
       <description>
-        <p>First version: live port status, total power and firmware version for the
-        A2687, screen brightness, Anker sign-in and pairing without an account.</p>
+        <p>First version: live port status, total power, and firmware version for the
+        A2687, screen brightness, Anker sign-in, and pairing without an account.</p>
       </description>
     </release>
   </releases>

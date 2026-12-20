@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(api.code, 26108);
         assert!(api.msg.contains("password"));
         assert_eq!(api.trace_id.as_deref(), Some("4d1c0a9b8e7f6a5b"));
-        assert!(e.hint().contains("wrong e-mail or password"));
+        assert!(e.hint().contains("wrong email or password"));
     }
 
     #[test]

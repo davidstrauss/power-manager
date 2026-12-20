@@ -1181,7 +1181,7 @@ mod tests {
     /// A port that never comes back on is reported, and canceling counts
     /// as a cancel.
     #[test]
-    fn switch_test_stuck_and_cancelled() {
+    fn switch_test_stuck_and_canceled() {
         let t0 = Instant::now();
         let c1 = switched([(20000, 60.0), (0, 0.0), (0, 0.0)]);
         let order = PortOrder::new(&[0]);

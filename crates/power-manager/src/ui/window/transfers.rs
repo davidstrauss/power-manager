@@ -108,7 +108,7 @@ impl Window {
         imp.firmware_cancel_button.connect_clicked(move |b| {
             if let Some(w) = w.upgrade() {
                 b.set_sensitive(false);
-                w.imp().firmware_progress_title.set_label("Cancelling…");
+                w.imp().firmware_progress_title.set_label("Canceling…");
                 w.send(Cmd::CancelTransfer);
             }
         });
@@ -611,7 +611,7 @@ impl Window {
         imp.picture_cancel_button.connect_clicked(move |b| {
             if let Some(w) = w.upgrade() {
                 b.set_sensitive(false);
-                w.imp().picture_progress_title.set_label("Cancelling…");
+                w.imp().picture_progress_title.set_label("Canceling…");
                 w.send(Cmd::CancelTransfer);
             }
         });

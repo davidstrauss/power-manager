@@ -243,7 +243,7 @@ fn check_segment(what: &str, s: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Invalid(format!(
-            "{what} {s:?} must be 1-64 characters of A-Z, a-z, 0-9, '.', '-', '_'"
+            "{what} {s:?} must be 1–64 characters of A-Z, a-z, 0-9, '.', '-', '_'"
         )))
     }
 }

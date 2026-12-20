@@ -187,7 +187,7 @@ pub fn status_label(tag: u8, v: &[u8]) -> Option<String> {
         }
         0xA8 | 0xA9 => port_record(v)
             .map(|p| format!("A2345 {p}"))
-            .unwrap_or_else(|| "port / brightness (A9 0-100)".into()),
+            .unwrap_or_else(|| "port / brightness (A9 0–100)".into()),
         0xAC..=0xAE => format!("A2687 C{} cable descriptor", tag - 0xAB),
         0xB4 => "attached-device VID/PID x3".into(),
         0xB5 => "attached-device brand/model codes".into(),

@@ -1,6 +1,6 @@
 [package]
 name = "prime-proto"
-description = "Anker Prime charger BLE protocol: ZX frames, TLVs, fragmentation and session crypto (no BLE dependency)"
+description = "Anker Prime charger BLE protocol: ZX frames, TLVs, fragmentation, and session crypto (no BLE dependency)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 # Picture conversion for the screensaver upload (`screensaver::image`):
-# decoding, resizing and JPEG encoding. Off by default so that crates that
+# decoding, resizing, and JPEG encoding. Off by default so that crates that
 # send no picture do not build an image codec; prime-ctl and the app turn
 # it on.
 image = ["dep:image"]

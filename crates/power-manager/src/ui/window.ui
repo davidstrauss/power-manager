@@ -5,12 +5,12 @@
   <menu id="primary_menu">
     <section>
       <item>
-        <attribute name="label">_Sign In With Anker…</attribute>
+        <attribute name="label">_Sign In with Anker…</attribute>
         <attribute name="action">win.sign-in</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>
-        <attribute name="label">Use _Without an Account</attribute>
+        <attribute name="label">Use _without an Account</attribute>
         <attribute name="action">win.use-guest</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
@@ -81,7 +81,7 @@
                             <property name="halign">center</property>
                             <child>
                               <object class="GtkButton" id="welcome_sign_in">
-                                <property name="label">_Sign In With Anker</property>
+                                <property name="label">_Sign In with Anker</property>
                                 <property name="use-underline">True</property>
                                 <property name="action-name">win.sign-in</property>
                                 <style>
@@ -92,7 +92,7 @@
                             </child>
                             <child>
                               <object class="GtkButton" id="welcome_guest">
-                                <property name="label">Use _Without an Account</property>
+                                <property name="label">Use _without an Account</property>
                                 <property name="use-underline">True</property>
                                 <property name="action-name">win.use-guest</property>
                                 <style>
@@ -187,7 +187,7 @@
                         </child>
                         <child>
                           <object class="AdwPreferencesGroup" id="guest_group">
-                            <property name="title">Chargers Without an Account</property>
+                            <property name="title">Chargers without an Account</property>
                             <property name="description">Paired with this computer, or found nearby over Bluetooth</property>
                           </object>
                         </child>

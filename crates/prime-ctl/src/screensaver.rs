@@ -438,7 +438,7 @@ fn print_event(e: &Event, shown: &mut u32) {
             let pct = u32::from(*next) * 100 / u32::from((*total).max(1));
             if pct >= *shown + PROGRESS_STEP || next == total {
                 *shown = pct - pct % PROGRESS_STEP;
-                println!("  {next}/{total} chunks ({pct} %)");
+                println!("  {next}/{total} chunks ({pct}%)");
             }
         }
         Event::Restart { attempt, at, why } => {

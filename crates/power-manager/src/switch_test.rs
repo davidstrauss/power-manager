@@ -85,7 +85,8 @@ impl PortOrder {
         match n.as_slice() {
             [] => String::new(),
             [one] => (*one).to_string(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [a, b] => format!("{a} and {b}"),
+            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
         }
     }
 }
@@ -895,7 +896,7 @@ pub(crate) mod tests {
             plan(&one, &p, false, None),
             Plan::Refused(Refusal::ReadOnly)
         );
-        assert_eq!(PortOrder::new(&[1, 0, 2]).names(), "C2, C1 and C3");
+        assert_eq!(PortOrder::new(&[1, 0, 2]).names(), "C2, C1, and C3");
         assert_eq!(PortOrder::new(&[2, 0]).names(), "C3 and C1");
     }
 

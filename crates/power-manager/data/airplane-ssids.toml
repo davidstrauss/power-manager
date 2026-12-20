@@ -1,14 +1,14 @@
 # In-flight Wi-Fi network names (SSIDs) that turn on travel mode.
 #
-# Matching ignores case, spaces and punctuation, so "United_Wi-Fi",
-# "United Wi-Fi" and "UnitedWiFi" are one entry.
+# Matching ignores case, spaces, and punctuation, so "United_Wi-Fi",
+# "United Wi-Fi", and "UnitedWiFi" are one entry.
 #
 # auto = true:  connecting to it turns travel mode on automatically
 #               (and seeing it nearby offers travel mode).
 # auto = false: too generic to act on alone, so travel mode is only
 #               offered, connected or not.
 #
-# Names come from third-party guides and traveller reports, not from the
+# Names come from third-party guides and traveler reports, not from the
 # airlines, and they change with aircraft and provider. Users can add more
 # in the app ("Mark this network as an airplane"). Collected 2026-12-20; the
 # sources are listed at the end.

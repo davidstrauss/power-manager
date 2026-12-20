@@ -71,7 +71,7 @@ async fn print_device(adapter: &Adapter, addr: Address) -> Result<(), BoxError> 
             || "(no Anker service advertised)".to_string(),
             |a| match a.model() {
                 Some(m) => format!("{} {} ({})", m.code, m.name, m.support),
-                None => "not recognised from the advert (please report it)".to_string(),
+                None => "not recognized from the advert (please report it)".to_string(),
             }
         )
     );

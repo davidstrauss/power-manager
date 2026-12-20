@@ -3,7 +3,7 @@
   <requires lib="gtk" version="4.14"/>
   <requires lib="libadwaita" version="1.6"/>
   <template class="PmSignInDialog" parent="AdwDialog">
-    <property name="title">Sign In With Anker</property>
+    <property name="title">Sign In with Anker</property>
     <property name="content-width">420</property>
     <property name="default-widget">sign_in_button</property>
     <property name="focus-widget">email_row</property>
