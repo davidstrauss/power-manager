@@ -663,7 +663,14 @@ When the charging mode went to standard, C1's descriptor AC also changed its sec
 - **After AI was restored,** AB kept the new limits with the active flag cleared (`00 00 64 1e 1e …`). So the stored profile was overwritten; the selftest didn't restore the old `0f 2d 00 02 3b 00`.
 - **Mode value 4:** acked 0x00, but AA stayed 0. Not custom.
 - **What 0x04 means is unknown.** Perhaps one field, such as the A4 port masks, was rejected while the rest applied.
-- **Whether a limit actually holds a port back is untested:** C1 drew about 26 W under a 100 W limit.
+- **Whether a limit actually holds a port back was untested here:** C1 drew about 26 W under a 100 W limit.
+
+**Custom profile, enforcement run (`prime-ctl power-cap`, 2026-12-20):** C1 15 W, C2 45 W, C3 0 W, held 20 s with a device on C1.
+- Before the write, total output read 25.77 W (all of it C1).
+- Acked 0x04 again; AA went 0 → 2.
+- C1 dropped to 0 W (renegotiation), climbed through 4.8 and 11.8 W, then held at **12.1–12.2 W** for the rest of the hold. That is under the 15 W limit and about half of the earlier draw, so **the per-port limit is enforced** (Verified). 12.2 W may be the nearest PD level the device picked under 15 W; a run with a higher limit would show how closely the charger tracks the number.
+- Writing AI (`02 06` 0) acked 0x00 and set AA to 0; output read 0 W right after, as the ports renegotiated again.
+- AB now holds 15/45/0 W, the user's own stored profile.
 
 **Not yet run on the user's charger** (A2687, firmware v1.6.1.0, module `v0.0.5.2`). `prime-ctl selftest` tries each write below and restores it. Implemented in `prime_proto::settings` (bodies, reflecting field) and `prime_proto::a2687` (status decoding).
 
@@ -678,7 +685,7 @@ When the charging mode went to standard, C1's descriptor AC also changed its sec
 | Screen orientation | `02 0B` | `A2 02 01 <dir>` | 0 = up, 1 = left, 2 = down, 3 = right. Also switches automatic rotation off (`B2` → 0) | `AF` (typed u8) | **Verified** (0, 2); Public (enum) |
 | Automatic rotation | `02 0D` | `A2 02 01 <0/1>` | — | `B2` (typed u8) | **Verified** |
 | Charging mode | `02 06` | `A2 02 01 <mode>` | 0 = AI ("intelligent", default), 1 = standard, 2 = custom (§16.3) | `AA` (typed u8) | **Verified** |
-| Custom profile (power caps) | `02 06` | `A2 02 01 02`, `A3 06 04 <profile, autoExit, C1 W, C2 W, C3 W>`, `A4 0A 04 <C1 mask 00 00, C2 mask 00 00, C3 mask 00 00>` | each port 0 (off) or 15–140 W, total ≤ 160 W | `AA` = 2; `AB` = the stored profile | **Verified** (applies, acked 0x04); Unverified (limits take effect) |
+| Custom profile (power caps) | `02 06` | `A2 02 01 02`, `A3 06 04 <profile, autoExit, C1 W, C2 W, C3 W>`, `A4 0A 04 <C1 mask 00 00, C2 mask 00 00, C3 mask 00 00>` | each port 0 (off) or 15–140 W, total ≤ 160 W | `AA` = 2; `AB` = the stored profile | **Verified** (applies, acked 0x04; a 15 W limit held C1 at 12.2 W) |
 
 Sources:
 
@@ -712,7 +719,7 @@ Sources:
 - **Protocol mask bits** (Hyper-Beast): `01` SCP, `02` UFCS, `04` PD 12 V, `08` PPS 5–11 V, `10` PPS 5–16 V, `20` PPS 4.5–21 V. The default `3B` matches `AB`. didim99 omits `A4` for firmware with its own protocol management.
 - **Leaving custom mode:** write `02 06` with 0 or 1. didim99 says there is no separate exit command; `autoExit` returns the charger to AI mode when the load stops.
 - **Fixed allocation in standard mode** is `02 05` (`A2` = 0/1). The sources disagree on which value is "dual laptop" and which "C1 priority", and no status field is known. Not a cap; not implemented.
-- Confidence: the profile is stored and the mode applies (**Verified**); whether a limit holds a port back is untested.
+- Confidence: the profile is stored, the mode applies, and a port limit holds the port back (**Verified**, §16 enforcement run). How closely a port tracks a higher limit is untested.
 
 ### 16.4 Related, not implemented
 

@@ -28,7 +28,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 
 In order:
 
-1. **More A2687 settings** *(built in `1934b83`; port on/off, charging mode, screen-off, orientation and auto-rotate confirmed on hardware; the custom-profile power cap not yet tested; the app's new rows not yet opened)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
+1. **More A2687 settings** *(built in `5f373da`; port on/off, charging mode, screen-off, orientation and auto-rotate confirmed on hardware; the custom-profile power cap confirmed to hold a port under its limit; the app's new rows not yet opened)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
 2. **Travel mode:** keeps the charger under an airplane outlet's limit. Many in-seat outlets allow about 75 W and cut power when that's exceeded. The charger has no total-power setting, so travel mode sets per-port limits through the custom charging profile (protocol doc §16):
    - **Two settings:** the laptop amount (default 45 W) and the total budget (default 65 W). The laptop amount must be between 15 W and the budget; the budget is at most 160 W.
    - **Laptop port** (the "This Computer" port): gets the laptop amount.
@@ -45,7 +45,7 @@ In order:
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
      - the Background portal.
 3. **Port history** *(built; awaiting a look in the app)*: a short graph of per-port power on the charger page.
-4. **Firmware check without sign-in** *(built in `c95788c`: Anker accepts guest checks but returned empty answers for the A2687; awaiting a guest-versus-signed-in comparison)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
+4. **Firmware check without sign-in** *(built in `e3b985f`: Anker accepts guest checks but returned empty answers for the A2687; awaiting a guest-versus-signed-in comparison)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
 5. **Firmware updates:**
    - check and download through `anker-cloud`; sign-in is required unless item 4 finds a way around it;
    - the BLE transfer from protocol doc §7.4;

@@ -396,6 +396,17 @@ fn result_line(
     let want = w.expected();
     let show = |v: Option<u8>| v.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
     if let Some(code) = ack.filter(|c| *c != 0) {
+        // The A2687 answers the custom-profile write with 0x04 yet applies
+        // it, so trust the status read-back over the ack.
+        if after == Some(want) && before != Some(want) {
+            return (
+                format!(
+                    "RESULT: the charger answered the {} write with status 0x{code:02X}, but {tlv} is {want}: it was applied.",
+                    w.setting()
+                ),
+                true,
+            );
+        }
         return (
             format!(
                 "RESULT: the charger refused the {} write with status 0x{code:02X}; {tlv} is {}.",
@@ -863,6 +874,9 @@ mod tests {
         assert_eq!(l, "RESULT: A8 did not change to 2 (before 1, after 1).");
         let (l, ok) = result_line(&w, Some(1), Some(1), Some(4));
         assert!(!ok && l.contains("refused") && l.contains("0x04"));
+        // A non-zero ack with the value applied (the custom-profile write).
+        let (l, ok) = result_line(&w, Some(1), Some(2), Some(4));
+        assert!(ok && l.contains("0x04") && l.contains("applied"));
         let (l, ok) = result_line(&w, None, None, Some(0));
         assert!(!ok && l.contains("missing"));
         let p = Write::PortSwitch {
