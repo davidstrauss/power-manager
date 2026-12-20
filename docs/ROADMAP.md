@@ -21,7 +21,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 
 In order:
 
-1. **`prime-ctl`** *(built in `5970150`; awaiting a hardware test)*: a small Podman CLI for testing writes on hardware before the app uses them.
+1. **`prime-ctl`** *(built in `5970150`; `status` and `brightness` verified on the A2687; `bind` not yet tested)*: a small Podman CLI for testing writes on hardware before the app uses them.
    - `status`, and `brightness` with read-back to confirm the change;
    - `guest-id`, and `bind --yes-rebind` for pairing a reset charger to a guest ID.
 2. **App v1 (Flatpak, `net.davidstrauss.PowerManager`)** *(built in `ff728dc`, `1d22d05`; awaiting the first Flatpak build and run)*:
