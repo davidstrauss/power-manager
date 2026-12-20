@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate the README and AppStream screenshots in docs/screenshots/.
 #
-# Runs the app in demo mode (a fake charger; no Bluetooth, keyring, network
+# Runs the app in demo mode (a fake charger; no Bluetooth, keyring, network,
 # or saved settings) on a private headless Broadway display, and has it draw
 # its own window to a PNG (see crates/power-manager/src/ui/screenshot.rs).
 # Needs gtk4-broadwayd; uses oxipng or optipng when installed.
@@ -67,7 +67,9 @@ shot firmware-update.png 1 updating firmware 640x560 light 13
 # The screen picture group with the demo's sample picture chosen.
 shot screen-picture.png 1 picture picture 640x708 light 7
 # The contact card from the demo's made-up details, with its preview.
-shot contact-card.png 1 contact-card picture 640x900 light 7
+shot contact-card.png 1 contact-card picture 640x916 light 7
+# That card alone, as the charger shows it, at 2 px per screen pixel.
+POWER_MANAGER_SCREENSHOT_SCALE=2 shot contact-card-on-charger.png 1 card-on-charger top 640x480 light 1
 
 if command -v oxipng >/dev/null; then
   oxipng -q -o 4 --strip safe "$out"/*.png

@@ -12,7 +12,10 @@
 //!   the demo's fake check and download) or `updating` (the same, during
 //!   the fake update) or `picture` (the charger page with the demo's sample
 //!   picture chosen for the screen) or `contact-card` (the same with the
-//!   contact card made from the demo's made-up details).
+//!   contact card made from the demo's made-up details) or
+//!   `card-on-charger` (that card alone, as the charger shows it: drawn by
+//!   the card renderer, through the upload's JPEG path, at `SCALE` pixels
+//!   per screen pixel with no smoothing; the window is not drawn).
 //! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`,
 //!   `history`, `firmware`, or `picture`: the part of the page scrolled to
 //!   the top.
@@ -46,6 +49,8 @@ enum Page {
     /// The charger page with the contact card made from the demo's
     /// made-up details.
     ContactCard,
+    /// That contact card alone, as the charger's screen shows it.
+    CardOnCharger,
 }
 
 /// What to capture.
@@ -91,6 +96,7 @@ pub fn plan() -> Option<Plan> {
             Some("updating") => Page::Updating,
             Some("picture") => Page::Picture,
             Some("contact-card") => Page::ContactCard,
+            Some("card-on-charger") => Page::CardOnCharger,
             _ => Page::Charger,
         },
         scroll: var("SCROLL").filter(|s| s != "top"),
@@ -148,6 +154,7 @@ pub fn run(window: &Window, plan: Plan) {
             Page::Updating => w.screenshot_install_step(false),
             Page::Picture => w.screenshot_picture_step(),
             Page::ContactCard => w.screenshot_card_step(),
+            Page::CardOnCharger => true,
         };
         if done {
             glib::ControlFlow::Break
@@ -178,6 +185,7 @@ pub fn run(window: &Window, plan: Plan) {
         w.prepare_screenshot();
         w.allocate(plan.width, plan.height, -1, None);
         let result = match dialog_window(&w) {
+            _ if plan.page == Page::CardOnCharger => save_card_on_charger(&plan),
             Some(d) => capture_drawn(&d, &plan),
             None => capture(&w, &plan),
         };
@@ -300,6 +308,47 @@ fn render(
         )),
     );
     renderer.unrealize();
+    if let Some(dir) = plan.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    texture.save_to_png(&plan.path).map_err(|e| e.to_string())
+}
+
+/// Save the demo's contact card as the charger shows it: drawn, encoded as
+/// for the upload, decoded again, and enlarged to a whole number of pixels
+/// per screen pixel with no smoothing, so the QR modules stay crisp.
+fn save_card_on_charger(plan: &Plan) -> Result<(), String> {
+    use crate::contact_card::{render, SIDE};
+    use prime_proto::screensaver::picture;
+
+    let d = render::draw(&crate::demo::demo_contact_card())?;
+    let (jpeg, _) = picture::encode_rgb(d.rgb, &picture::SHARP_QUALITIES)?;
+    let rgb = picture::decode(jpeg.jpeg())?.image.to_rgb8().into_raw();
+    let side = SIDE as usize;
+    if rgb.len() != side * side * 3 {
+        return Err("the card is not 240×240".into());
+    }
+    let k = (plan.scale.round() as usize).max(1);
+    let out_side = side * k;
+    let mut out = Vec::with_capacity(out_side * out_side * 3);
+    for row in rgb.chunks(side * 3) {
+        let mut wide = Vec::with_capacity(out_side * 3);
+        for px in row.chunks(3) {
+            for _ in 0..k {
+                wide.extend_from_slice(px);
+            }
+        }
+        for _ in 0..k {
+            out.extend_from_slice(&wide);
+        }
+    }
+    let texture = gtk::gdk::MemoryTexture::new(
+        out_side as i32,
+        out_side as i32,
+        gtk::gdk::MemoryFormat::R8g8b8,
+        &glib::Bytes::from_owned(out),
+        out_side * 3,
+    );
     if let Some(dir) = plan.path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
