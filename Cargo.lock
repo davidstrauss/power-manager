@@ -2252,6 +2252,7 @@ dependencies = [
  "image",
  "prime-ble",
  "prime-proto",
+ "prime-update",
  "rand 0.8.8",
  "serde_json",
  "tempfile",
@@ -2284,6 +2285,17 @@ dependencies = [
  "md-5 0.10.6",
  "p256",
  "rand 0.8.8",
+]
+
+[[package]]
+name = "prime-update"
+version = "0.1.0"
+dependencies = [
+ "prime-ble",
+ "prime-proto",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

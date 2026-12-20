@@ -5,6 +5,7 @@ members = [
     "crates/prime-probe",
     "crates/prime-ble",
     "crates/prime-ctl",
+    "crates/prime-update",
     "crates/anker-cloud",
     "crates/anker-fw",
     "crates/power-manager",
@@ -19,6 +20,7 @@ publish = false
 [workspace.dependencies]
 prime-proto = { path = "crates/prime-proto" }
 prime-ble = { path = "crates/prime-ble" }
+prime-update = { path = "crates/prime-update" }
 anker-cloud = { path = "crates/anker-cloud" }
 aes = "0.8"
 aes-gcm = "0.10"

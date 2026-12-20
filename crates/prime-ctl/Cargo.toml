@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 prime-proto = { workspace = true, features = ["image"] }
 prime-ble.workspace = true
+prime-update.workspace = true
 tokio.workspace = true
 clap.workspace = true
 rand.workspace = true

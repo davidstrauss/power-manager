@@ -1,0 +1,16 @@
+[package]
+name = "prime-update"
+description = "Firmware update and screensaver upload over a prime-ble session, shared by prime-ctl and the app: the firmware checks and the transfer drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+prime-proto.workspace = true
+prime-ble.workspace = true
+tokio.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

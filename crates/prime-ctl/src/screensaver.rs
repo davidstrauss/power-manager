@@ -16,25 +16,22 @@
 
 use crate::safety::Kind;
 use crate::{
-    connect, describe_reply, guest, now, options, ota, read_snapshot, resolve_id, selftest, Fail,
+    connect, describe_reply, guest, now, options, read_snapshot, resolve_id, selftest, Fail,
     Snapshot, Target, REPLY_TIMEOUT,
 };
 use prime_ble::Session;
 use prime_proto::screensaver::picture::{self, Converted, Fit};
 use prime_proto::screensaver::{
-    self, result, Ack, Action, Current, Event, Outcome, Upload, UploadConfig, UploadError,
+    self, result, Ack, Current, Event, Outcome, Upload, UploadConfig, UploadError,
 };
-use std::cmp::Ordering;
+use prime_update::screensaver::Verdict;
+pub use prime_update::screensaver::{module_older_than_tested, TESTED_MODULE};
+use prime_update::{drive, status};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::time::Instant;
 
 /// Largest picture file read.
 pub const MAX_INPUT: u64 = 64 << 20;
-/// The module firmware on which the public upload was tested (LYJW131,
-/// silviot). silviot saw an upload on v0.0.3.7 finish without the picture
-/// appearing.
-pub const TESTED_MODULE: &str = "v0.0.5.2";
 /// File in the state directory that records a confirmed upload; until it
 /// exists, an upload needs `--yes`.
 const MARKER: &str = "screensaver-uploaded";
@@ -97,12 +94,6 @@ fn remember_upload(id: u16, crc: u32) {
     if let Err(e) = write() {
         println!("note: could not record the upload in {}: {e}", p.display());
     }
-}
-
-/// Whether a module version is older than the one the public upload was
-/// tested on. `None` when it cannot be read.
-pub fn module_older_than_tested(module: &str) -> Option<bool> {
-    ota::compare_versions(module, TESTED_MODULE).map(|o| o == Ordering::Less)
 }
 
 fn describe_current(c: &Option<Current>) -> String {
@@ -393,23 +384,7 @@ fn describe_select(r: &Option<prime_ble::Incoming>) -> String {
 
 /// Read status about once a second until `E1` shows `id` or `within` ends.
 async fn watch_for(s: &mut Session, id: u16, within: Duration) -> Result<Option<Current>, Fail> {
-    let deadline = Instant::now() + within;
-    let mut last = None;
-    loop {
-        match current(s).await {
-            Ok((_, c)) => {
-                if c.as_ref().is_some_and(|c| c.id == id) {
-                    return Ok(c);
-                }
-                last = c;
-            }
-            Err(Fail(e, _)) => println!("  status read failed: {e}"),
-        }
-        if Instant::now() >= deadline {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    Ok(status::watch_picture(s, id, within, |e| println!("  status read failed: {e}")).await?)
 }
 
 /// The RESULT line of an upload whose chunks were all acknowledged.
@@ -420,23 +395,22 @@ pub fn verdict(
     after: &Option<Current>,
 ) -> Result<String, Fail> {
     let show = format!("prime-ctl screensaver show <MAC> --id {id} --crc {crc:08X}");
-    match (before, after) {
-        (_, None) => Err(Fail(
+    match prime_update::screensaver::verdict(id, before, after) {
+        Verdict::NoE1 => Err(Fail(
             "RESULT: the charger acknowledged every chunk, but its status has no E1, so the \
              picture cannot be confirmed; look at the charger's screen."
                 .into(),
             1,
         )),
-        (Some(b), Some(a)) if a.id == id && b.id != id => Ok(format!(
-            "RESULT: E1 changed {} -> {}: the picture is uploaded and on the screen. \
-             To show it again later: {show}",
-            b.id, a.id
+        Verdict::Changed { from, to } => Ok(format!(
+            "RESULT: E1 changed {from} -> {to}: the picture is uploaded and on the screen. \
+             To show it again later: {show}"
         )),
-        (_, Some(a)) if a.id == id => Ok(format!(
+        Verdict::Shows => Ok(format!(
             "RESULT: E1 shows id {id}: the picture is uploaded and on the screen. \
              To show it again later: {show}"
         )),
-        (_, Some(a)) => Err(Fail(
+        Verdict::Other(a) => Err(Fail(
             format!(
                 "RESULT: the charger acknowledged every chunk, but E1 still shows {} instead of \
                  id {id}; look at the charger's screen.",
@@ -483,67 +457,27 @@ fn print_event(e: &Event, shown: &mut u32) {
 }
 
 async fn run_upload(s: &mut Session, u: &mut Upload) -> Result<Outcome, Fail> {
-    let start = Instant::now();
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
-    let mut interrupted = false;
     let mut shown = 0u32;
-    let outcome = loop {
-        for e in u.take_events() {
-            print_event(&e, &mut shown);
-        }
-        match u.poll(start.elapsed()) {
-            Action::Send(o) => {
-                if let Err(e) = s.send(o.function, o.opcode, &o.plain).await {
-                    u.abort();
-                    let p = u.progress();
-                    return Err(Fail(
-                        format!(
-                            "{}\nRESULT: the upload broke off after {} of {} chunks. {AFTER_STOP}",
-                            Fail::from(e).0,
-                            p.acked,
-                            p.total
-                        ),
-                        1,
-                    ));
-                }
-            }
-            Action::Wait { until } => {
-                let left = until.saturating_sub(start.elapsed());
-                tokio::select! {
-                    r = s.recv(left) => match r {
-                        Ok(Some(i)) => {
-                            if let Some(p) = &i.plain {
-                                u.on_frame(start.elapsed(), &i.frame, p);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            u.abort();
-                            let p = u.progress();
-                            return Err(Fail(
-                                format!(
-                                    "{}\nRESULT: the link dropped after {} of {} chunks. {AFTER_STOP}",
-                                    Fail::from(e).0, p.acked, p.total
-                                ),
-                                1,
-                            ));
-                        }
-                    },
-                    _ = &mut ctrl_c, if !interrupted => {
-                        interrupted = true;
-                        println!("\nCtrl-C: stopping");
-                        u.abort();
-                    }
-                }
-            }
-            Action::Finished(o) => break o,
-        }
-    };
-    for e in u.take_events() {
-        print_event(&e, &mut shown);
-    }
-    Ok(outcome)
+    drive::drive(s, u, crate::ota::ctrl_c_stops(), |e, _| {
+        print_event(e, &mut shown)
+    })
+    .await
+    .map_err(|b| {
+        Fail(
+            format!(
+                "{}\nRESULT: the {} after {} of {} chunks. {AFTER_STOP}",
+                Fail::from(b.error).0,
+                if b.during_send {
+                    "upload broke off"
+                } else {
+                    "link dropped"
+                },
+                b.acked,
+                b.total
+            ),
+            1,
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
