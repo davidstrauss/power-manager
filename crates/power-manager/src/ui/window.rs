@@ -341,7 +341,10 @@ impl Window {
 
         self.setup_history();
 
-        let (tx, rx) = crate::backend::spawn();
+        let (tx, rx) = match crate::demo::scenario() {
+            Some(s) => crate::demo::spawn(s),
+            None => crate::backend::spawn(),
+        };
         let _ = imp.cmd.set(tx);
         let w = self.downgrade();
         glib::spawn_future_local(async move {
@@ -1071,6 +1074,19 @@ impl Window {
                 self.record_history(&s);
                 imp.status.replace(Some(*s));
                 self.show_status();
+            }
+            ChargerEvent::Backfill(readings) => {
+                if let Some(h) = imp.history.borrow().clone() {
+                    let now = Instant::now();
+                    let mut h = h.borrow_mut();
+                    for (age, s) in readings {
+                        if let Some(at) = now.checked_sub(age) {
+                            h.push(Sample::from_status(at, &s));
+                        }
+                    }
+                }
+                imp.history_chart.data_changed();
+                self.update_history_summary(true);
             }
             ChargerEvent::ThisComputer(v) => {
                 imp.this_computer.set(v);

@@ -1,0 +1,667 @@
+//! Demo mode: a fake backend with one made-up charger, for trying the app
+//! without hardware and for the README screenshots.
+//!
+//! Started with the hidden `--demo` switch or `POWER_MANAGER_DEMO=1`
+//! (`--demo=travel` or `POWER_MANAGER_DEMO=travel` starts with travel mode on
+//! over an airplane Wi-Fi). It answers the UI's [`Cmd`]s with [`Event`]s like
+//! the real backend, but touches no Bluetooth, keyring, network,
+//! NetworkManager or saved settings: every write only changes the fake state
+//! in memory.
+
+use crate::airplane::{self, Matcher};
+use crate::backend::{ChargerEvent, Cmd, Event, EventTx};
+use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
+use crate::store::{AccountSummary, AppState};
+use crate::travel::{self, Controller, SavedProfile, TravelLimits, TravelView};
+use prime_proto::a2687::{FirmwareVersion, PortControl, PortReading, Status, PORT_COUNT};
+use prime_proto::settings::{Choice, CustomPower, Orientation, ScreenOffTime, Write};
+use std::f64::consts::TAU;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+/// The command-line switch.
+pub const SWITCH: &str = "--demo";
+/// The environment variable.
+pub const ENV: &str = "POWER_MANAGER_DEMO";
+
+/// What the demo starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scenario {
+    /// At a desk: travel mode off, no Wi-Fi shown.
+    Desk,
+    /// On a plane: travel mode turned on by an airplane Wi-Fi, 45 W for the
+    /// laptop within a 65 W budget, already applied.
+    Travel,
+}
+
+impl Scenario {
+    fn parse(s: &str) -> Option<Scenario> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "false" | "no" | "off" => None,
+            "travel" => Some(Scenario::Travel),
+            _ => Some(Scenario::Desk),
+        }
+    }
+}
+
+static SCENARIO: OnceLock<Option<Scenario>> = OnceLock::new();
+
+/// Read the switch (taking it out of `args`, which GTK would refuse) and
+/// the environment.
+pub fn init(args: Vec<String>) -> Vec<String> {
+    let (rest, from_args) = split_args(args);
+    let from_env = std::env::var(ENV).ok().and_then(|v| Scenario::parse(&v));
+    let _ = SCENARIO.set(from_args.or(from_env));
+    rest
+}
+
+/// Take `--demo` (or `--demo=<scenario>`) out of `args`.
+fn split_args(args: Vec<String>) -> (Vec<String>, Option<Scenario>) {
+    let mut found = None;
+    let rest = args
+        .into_iter()
+        .filter(|a| {
+            let s = match a.strip_prefix(SWITCH) {
+                Some("") => Some(Some(Scenario::Desk)),
+                Some(v) => v.strip_prefix('=').map(Scenario::parse),
+                None => None,
+            };
+            match s {
+                Some(s) => {
+                    found = s;
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect();
+    (rest, found)
+}
+
+/// The demo's scenario, or `None` outside demo mode.
+pub fn scenario() -> Option<Scenario> {
+    SCENARIO.get().copied().flatten()
+}
+
+pub const NAME: &str = "Prime Charger (160W)";
+pub const SERIAL: &str = "DEMO0000000000000";
+/// A locally administered (made-up) Bluetooth address.
+pub const MAC: &str = "02:00:00:00:A2:87";
+const MODEL: &str = "A2687";
+const FIRMWARE: u16 = 1610;
+const EMAIL: &str = "demo@example.com";
+/// The airplane Wi-Fi of the travel scenario (in the built-in list).
+const AIRPLANE_WIFI: &str = "United_Wi-Fi";
+/// The user's own stored custom profile (status `AB`): 100/45/15 W.
+const USER_PROFILE: [u8; 9] = [4, 0, 0, 100, 45, 15, 0x3B, 0x3B, 0x3B];
+/// Readings before the session starts, so the history chart is full.
+const BACKFILL: u64 = 599;
+const TICK: Duration = Duration::from_secs(1);
+/// The port the laptop (this computer) is on.
+const LAPTOP: usize = 0;
+
+/// Start the demo backend thread.
+pub fn spawn(scenario: Scenario) -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("demo backend".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("tokio runtime");
+            rt.block_on(Demo::new(scenario, ev_tx).run(cmd_rx));
+        })
+        .expect("demo backend thread");
+    (cmd_tx, ev_rx)
+}
+
+// -- the simulated load ------------------------------------------------------
+
+/// A smooth, repeatable wobble in -1..=1 (no randomness: the screenshots
+/// come out the same every time).
+fn wobble(t: f64, period: f64, phase: f64) -> f64 {
+    (TAU * t / period + phase).sin()
+}
+
+/// The laptop's draw at `t` seconds since the demo started: 45–65 W, with
+/// small variation and now and then a busier spell.
+fn laptop_w(t: f64) -> f64 {
+    let busy = if (t / 97.0).rem_euclid(1.0) < 0.12 {
+        5.5
+    } else {
+        0.0
+    };
+    let w = 53.0
+        + 4.0 * wobble(t, 150.0, 0.3)
+        + 1.6 * wobble(t, 23.0, 1.0)
+        + 0.7 * wobble(t, 7.3, 2.0)
+        + busy;
+    w.clamp(45.0, 65.0)
+}
+
+/// The phone's draw: about 18 W, tapering off as it fills.
+fn phone_w(t: f64) -> f64 {
+    const TAPER_FROM: f64 = -240.0;
+    let base = if t < TAPER_FROM {
+        18.4
+    } else {
+        6.0 + 12.4 * (-(t - TAPER_FROM) / 1200.0).exp()
+    };
+    base + 0.25 * wobble(t, 13.0, 0.5) + 0.1 * wobble(t, 3.1, 1.5)
+}
+
+fn reading(watts: f64, volts: f64) -> PortReading {
+    if watts <= 0.0 {
+        return PortReading::default();
+    }
+    PortReading {
+        mode: 1,
+        millivolts: (volts * 1000.0).round() as u16,
+        milliamps: (watts / volts * 1000.0).round() as u16,
+        centiwatts: (watts * 100.0).round() as u16,
+    }
+}
+
+/// The port limits in force: the custom profile while custom mode is on.
+fn caps(st: &Status) -> Option<[u8; PORT_COUNT]> {
+    let ab = st.custom_profile.as_deref()?;
+    let g = prime_proto::a2687::CustomProfileGuess::parse(ab)?;
+    (st.charging_mode == Some(CustomPower::MODE)).then_some(g.watts)
+}
+
+/// The port readings at `t` for the switches and limits in `st`.
+fn ports(t: f64, st: &Status) -> [Option<PortReading>; PORT_COUNT] {
+    let caps = caps(st);
+    let want = [
+        (laptop_w(t), 20.0 + 0.04 * wobble(t, 5.0, 0.0)),
+        (phone_w(t), 9.0 + 0.03 * wobble(t, 4.0, 1.0)),
+        (0.0, 0.0),
+    ];
+    std::array::from_fn(|i| {
+        let on = st.controls[i].is_none_or(|c| c.on);
+        let (w, v) = want[i];
+        let w = match caps.map(|c| c[i]) {
+            _ if !on => 0.0,
+            // A port limited to 0 W is off in custom mode.
+            Some(0) => 0.0,
+            // Held a little under its limit, as a negotiated PD contract is.
+            Some(cap) => w.min(f64::from(cap) - 0.6 - 0.3 * wobble(t, 9.0, 0.0).abs()),
+            None => w,
+        };
+        Some(reading(w, v))
+    })
+}
+
+fn control(cable: u8) -> PortControl {
+    PortControl {
+        on: true,
+        countdown_running: false,
+        countdown_secs: 300,
+        remaining_secs: 300,
+        cable,
+        charging_info: 0,
+    }
+}
+
+fn profile_bytes(c: &CustomPower) -> Vec<u8> {
+    let mut v = vec![4, 1, u8::from(c.auto_exit)];
+    v.extend(c.watts);
+    v.extend(c.masks);
+    v
+}
+
+/// The charger's settings at the start.
+fn initial_status(scenario: Scenario, limits: TravelLimits) -> Status {
+    let mut st = Status {
+        firmware: Some(FirmwareVersion(FIRMWARE)),
+        brightness: Some(60),
+        screen_off: Some(ScreenOffTime::Min5.wire()),
+        charging_mode: Some(0),
+        orientation: Some(Orientation::Up.wire()),
+        auto_rotate: Some(true),
+        // C1 and C2 have cables in; C3 has none.
+        controls: [Some(control(1)), Some(control(0)), Some(control(3))],
+        custom_profile: Some(USER_PROFILE.to_vec()),
+        ..Status::default()
+    };
+    if scenario == Scenario::Travel {
+        // Travel mode's limits are already on the charger.
+        let watts = travel::allocate(
+            limits,
+            Some(LAPTOP),
+            [true; PORT_COUNT],
+            [true, true, false],
+        );
+        if let Ok(c) = CustomPower::new(CustomPower::MODE, watts) {
+            st.charging_mode = Some(c.mode);
+            st.custom_profile = Some(profile_bytes(&c));
+        }
+    }
+    st
+}
+
+/// Apply a write to the fake charger.
+fn apply(st: &mut Status, w: &Write) {
+    match *w {
+        Write::Brightness(b) => st.brightness = Some(b.percent()),
+        Write::PortSwitch { port, on } => {
+            if let Some(c) = st.controls[port.index()].as_mut() {
+                c.on = on;
+            }
+        }
+        Write::ChargingMode(m) => {
+            st.charging_mode = Some(m.wire());
+            if let Some(ab) = st.custom_profile.as_mut().filter(|ab| ab.len() > 1) {
+                ab[1] = 0;
+            }
+        }
+        Write::ScreenOff(s) => st.screen_off = Some(s.wire()),
+        Write::Orientation(o) => st.orientation = Some(o.wire()),
+        Write::AutoRotate(on) => st.auto_rotate = Some(on),
+        Write::CustomPower(c) => {
+            st.charging_mode = Some(c.mode);
+            st.custom_profile = Some(profile_bytes(&c));
+        }
+    }
+}
+
+// -- the fake backend --------------------------------------------------------
+
+struct Session {
+    id: u64,
+    status: Status,
+    travel: Controller,
+    travel_shown: Option<TravelView>,
+    this_computer: Option<ThisComputer>,
+}
+
+struct Demo {
+    ev: EventTx,
+    scenario: Scenario,
+    started: Instant,
+    state: AppState,
+    account: Option<AccountSummary>,
+    matcher: Matcher,
+    wifi: Option<String>,
+    session: Option<Session>,
+}
+
+impl Demo {
+    fn new(scenario: Scenario, ev: EventTx) -> Self {
+        let mut state = AppState::default();
+        let mut wifi = None;
+        if scenario == Scenario::Travel {
+            state.travel.enabled = true;
+            state.travel.limits = TravelLimits {
+                laptop_w: 45,
+                budget_w: 65,
+            };
+            state.travel.auto_ssid = Some(AIRPLANE_WIFI.into());
+            wifi = Some(AIRPLANE_WIFI.to_string());
+        }
+        Demo {
+            ev,
+            scenario,
+            started: Instant::now(),
+            matcher: Matcher::new(&airplane::builtin(), &state.airplane_marked),
+            state,
+            account: Some(AccountSummary {
+                email: EMAIL.into(),
+                nick_name: None,
+            }),
+            wifi,
+            session: None,
+        }
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.ev.try_send(e);
+    }
+
+    fn charger(&self, event: ChargerEvent) {
+        if let Some(s) = &self.session {
+            self.emit(Event::Charger {
+                session: s.id,
+                event,
+            });
+        }
+    }
+
+    fn state_changed(&self) {
+        self.emit(Event::State(self.state.clone()));
+    }
+
+    fn show_wifi(&self) {
+        if let Some(ssid) = &self.wifi {
+            self.emit(Event::Wifi {
+                connected: Some(ssid.clone()),
+                kind: self.matcher.find(ssid),
+            });
+        }
+    }
+
+    /// Seconds since the demo started.
+    fn t(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+        let mut next_tick = tokio::time::Instant::now() + TICK;
+        loop {
+            match tokio::time::timeout_at(next_tick, rx.recv()).await {
+                Ok(Some(cmd)) => self.handle(cmd),
+                Ok(None) => break,
+                Err(_) => {
+                    next_tick += TICK;
+                    self.tick();
+                }
+            }
+        }
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Restore => {
+                self.emit(Event::Restored {
+                    account: self.account.clone(),
+                    state: self.state.clone(),
+                });
+                self.show_wifi();
+            }
+            Cmd::SignIn { email, .. } => {
+                let a = AccountSummary {
+                    email: email.trim().to_string(),
+                    nick_name: None,
+                };
+                self.account = Some(a.clone());
+                self.emit(Event::SignInFinished(Ok(a)));
+            }
+            Cmd::SignOut => {
+                self.account = None;
+                if self.session.is_some() && !self.state.guest_enabled {
+                    self.end_session();
+                }
+                self.emit(Event::SignedOut);
+            }
+            Cmd::EnableGuest => {
+                self.state.guest_enabled = true;
+                self.state_changed();
+                self.emit(Event::GuestEnabled(Ok(())));
+            }
+            Cmd::Refresh => {
+                if self.account.is_some() {
+                    self.emit(Event::Devices(Ok(vec![AccountDevice {
+                        sn: SERIAL.into(),
+                        model: Some(MODEL.into()),
+                        name: Some(NAME.into()),
+                        firmware: Some(FirmwareVersion(FIRMWARE).to_string()),
+                        mac: Some(MAC.into()),
+                    }])));
+                }
+                self.emit(Event::Nearby(Ok(vec![NearbyCharger {
+                    mac: MAC.into(),
+                    name: Some(SERIAL.into()),
+                }])));
+                self.emit(Event::RefreshFinished);
+            }
+            Cmd::Connect {
+                session, identity, ..
+            } => {
+                let allowed = match identity {
+                    IdentityKind::Account => self.account.is_some(),
+                    IdentityKind::Guest => true,
+                };
+                self.start_session(session, allowed);
+            }
+            Cmd::Pair { session, mac, .. } => {
+                self.state.add_paired(&mac, Some(SERIAL.into()));
+                self.state_changed();
+                self.start_session(session, true);
+            }
+            Cmd::Disconnect => self.end_session(),
+            Cmd::Write(w) => {
+                if let Some(s) = self.session.as_mut() {
+                    apply(&mut s.status, &w);
+                    let setting = w.setting();
+                    self.charger(ChargerEvent::WriteAck { setting, ok: true });
+                    self.send_status();
+                }
+            }
+            Cmd::SetDetectThisComputer(on) => {
+                self.state.prefs.detect_this_computer = on;
+                self.state_changed();
+                let v = on.then_some(ThisComputer {
+                    port: LAPTOP,
+                    confirmed: true,
+                });
+                if let Some(s) = self.session.as_mut() {
+                    s.this_computer = v;
+                    self.charger(ChargerEvent::ThisComputer(v));
+                }
+            }
+            Cmd::SetShowHistory(on) => {
+                self.state.prefs.show_history = on;
+                self.state_changed();
+            }
+            Cmd::SetTravel { enabled, limits } => {
+                let t = &mut self.state.travel;
+                t.enabled = enabled;
+                t.limits = limits;
+                if !enabled {
+                    t.auto_ssid = None;
+                }
+                self.state_changed();
+                let config = self.state.travel.config();
+                if let Some(s) = self.session.as_mut() {
+                    s.travel.set_config(config);
+                }
+                self.step_travel();
+            }
+            Cmd::Wifi(_) => {}
+            Cmd::MarkAirplane { ssid, on } => {
+                self.state.mark_airplane(&ssid, on);
+                self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane_marked);
+                self.state_changed();
+                self.show_wifi();
+            }
+            Cmd::RememberThisComputer { .. } => {}
+        }
+    }
+
+    fn start_session(&mut self, id: u64, allowed: bool) {
+        self.end_session();
+        if !allowed {
+            let _ = self.ev.try_send(Event::Charger {
+                session: id,
+                event: ChargerEvent::Ended(EndReason::Failed(
+                    "Sign in, or use the app without an account, first.".into(),
+                )),
+            });
+            return;
+        }
+        let config = self.state.travel.config();
+        let status = initial_status(self.scenario, config.limits);
+        // In the travel scenario the user's own setup was saved when travel
+        // mode first applied its limits.
+        let saved = (self.scenario == Scenario::Travel).then(|| SavedProfile {
+            mode: 0,
+            ab: USER_PROFILE.to_vec(),
+        });
+        let this_computer = self
+            .state
+            .prefs
+            .detect_this_computer
+            .then_some(ThisComputer {
+                port: LAPTOP,
+                confirmed: true,
+            });
+        self.session = Some(Session {
+            id,
+            status,
+            travel: Controller::new(config, saved),
+            travel_shown: None,
+            this_computer,
+        });
+        self.charger(ChargerEvent::Progress("Connecting…".into()));
+        self.charger(ChargerEvent::Connected {
+            serial: Some(SERIAL.into()),
+        });
+        self.backfill();
+        self.charger(ChargerEvent::ThisComputer(this_computer));
+        self.tick();
+    }
+
+    fn end_session(&mut self) {
+        if self.session.is_some() {
+            self.charger(ChargerEvent::Ended(EndReason::Closed));
+            self.session = None;
+        }
+    }
+
+    /// Readings for the ten minutes before the session.
+    fn backfill(&self) {
+        let Some(s) = &self.session else { return };
+        let now = self.t();
+        let readings = (1..=BACKFILL)
+            .rev()
+            .map(|age| {
+                let mut st = s.status.clone();
+                st.ports = ports(now - age as f64, &st);
+                (Duration::from_secs(age), Box::new(st))
+            })
+            .collect();
+        self.charger(ChargerEvent::Backfill(readings));
+    }
+
+    fn send_status(&self) {
+        if let Some(s) = &self.session {
+            self.charger(ChargerEvent::Status(Box::new(s.status.clone())));
+        }
+    }
+
+    /// One second passed: new readings, and travel mode's next step.
+    fn tick(&mut self) {
+        let t = self.t();
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        s.status.ports = ports(t, &s.status);
+        s.status.device_time = Some(t as u32);
+        self.send_status();
+        self.step_travel();
+    }
+
+    fn step_travel(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let laptop = s.this_computer.map(|t| t.port);
+        let mut events = Vec::new();
+        match s.travel.step(&s.status, laptop, Instant::now()) {
+            Some(travel::Action::Write(w)) => apply(&mut s.status, &w),
+            Some(travel::Action::Persist(_)) => s.travel.persisted(Ok(())),
+            None => {}
+        }
+        if let Some(p) = s.travel.take_restored() {
+            events.push(ChargerEvent::TravelRestored(p.describe()));
+        }
+        let v = s.travel.view();
+        if s.travel_shown.as_ref() != Some(&v) {
+            s.travel_shown = Some(v.clone());
+            events.push(ChargerEvent::Travel(v));
+        }
+        for e in events {
+            self.charger(e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_and_scenarios() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Scenario::parse("1"), Some(Scenario::Desk));
+        assert_eq!(Scenario::parse("travel"), Some(Scenario::Travel));
+        assert_eq!(Scenario::parse("0"), None);
+        assert_eq!(Scenario::parse(""), None);
+        assert_eq!(
+            split_args(args(&["app", "--demo", "--x"])),
+            (args(&["app", "--x"]), Some(Scenario::Desk))
+        );
+        assert_eq!(
+            split_args(args(&["app", "--demo=travel"])),
+            (args(&["app"]), Some(Scenario::Travel))
+        );
+        assert_eq!(
+            split_args(args(&["app", "--demonstrate"])),
+            (args(&["app", "--demonstrate"]), None)
+        );
+    }
+
+    #[test]
+    fn load_stays_plausible() {
+        let st = initial_status(Scenario::Desk, TravelLimits::default());
+        for t in -600..1200 {
+            let t = f64::from(t);
+            let l = laptop_w(t);
+            assert!((45.0..=65.0).contains(&l), "{t}: laptop {l}");
+            let p = phone_w(t);
+            assert!((5.0..=19.0).contains(&p), "{t}: phone {p}");
+            let r = ports(t, &st);
+            assert!(r[0].unwrap().active() && r[1].unwrap().active());
+            assert!(!r[2].unwrap().active(), "C3 is idle");
+        }
+        assert!(phone_w(0.0) < phone_w(-300.0), "the phone tapers");
+    }
+
+    #[test]
+    fn travel_limits_hold_the_load() {
+        let limits = TravelLimits {
+            laptop_w: 45,
+            budget_w: 65,
+        };
+        let st = initial_status(Scenario::Travel, limits);
+        assert_eq!(caps(&st), Some([45, 20, 0]));
+        for t in 0..600 {
+            let r = ports(f64::from(t), &st);
+            let total: f64 = r.iter().flatten().map(PortReading::watts).sum();
+            assert!(r[0].unwrap().watts() < 45.0);
+            assert!(total <= 65.0, "{t}: {total}");
+        }
+        // The real controller sees its limits as applied at once.
+        let mut c = Controller::new(
+            travel::TravelConfig {
+                enabled: true,
+                limits,
+            },
+            Some(SavedProfile {
+                mode: 0,
+                ab: USER_PROFILE.to_vec(),
+            }),
+        );
+        let mut st = st;
+        st.ports = ports(0.0, &st);
+        assert_eq!(c.step(&st, Some(LAPTOP), Instant::now()), None);
+        assert_eq!(*c.phase(), travel::Phase::Applied);
+    }
+
+    #[test]
+    fn writes_change_the_fake_charger() {
+        let mut st = initial_status(Scenario::Desk, TravelLimits::default());
+        let port = prime_proto::settings::Port::new(1).unwrap();
+        apply(&mut st, &Write::PortSwitch { port, on: false });
+        assert!(!st.controls[1].unwrap().on);
+        assert!(!ports(0.0, &st)[1].unwrap().active());
+        apply(&mut st, &Write::AutoRotate(false));
+        assert_eq!(st.auto_rotate, Some(false));
+        let c = CustomPower::new(CustomPower::MODE, [30, 15, 0]).unwrap();
+        apply(&mut st, &Write::CustomPower(c));
+        assert_eq!(caps(&st), Some([30, 15, 0]));
+    }
+}

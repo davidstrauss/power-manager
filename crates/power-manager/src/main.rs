@@ -3,6 +3,7 @@
 mod airplane;
 mod backend;
 mod config;
+mod demo;
 mod history;
 mod model;
 mod store;
@@ -15,10 +16,15 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 fn main() -> glib::ExitCode {
+    let args = demo::init(std::env::args().collect());
     glib::set_application_name(config::APP_NAME);
     let app = adw::Application::builder()
         .application_id(config::APP_ID)
         .build();
+    if demo::scenario().is_some() {
+        // Run beside the real app rather than handing over to it.
+        app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+    }
     app.connect_startup(|app| {
         let about = gio::ActionEntry::builder("about")
             .activate(|app: &adw::Application, _, _| show_about(app))
@@ -38,7 +44,7 @@ fn main() -> glib::ExitCode {
         }
         ui::Window::new(app).present();
     });
-    app.run()
+    app.run_with_args(&args)
 }
 
 fn show_about(app: &adw::Application) {

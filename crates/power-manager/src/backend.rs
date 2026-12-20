@@ -180,6 +180,9 @@ pub enum ChargerEvent {
         serial: Option<String>,
     },
     Status(Box<Status>),
+    /// Readings from before the session, oldest first, each with its age
+    /// (only demo mode has any).
+    Backfill(Vec<(Duration, Box<Status>)>),
     /// The charger acknowledged a setting write (`ok` = success status).
     WriteAck {
         setting: &'static str,
