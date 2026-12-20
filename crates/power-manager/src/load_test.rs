@@ -1,19 +1,31 @@
-//! The load test that finds which charger port powers this computer.
+//! The load test: the secondary, non-disruptive way to find which charger
+//! port powers this computer (the switch test in [`crate::switch_test`] is
+//! the primary one). It ranks the candidates for the switch test, and
+//! labels a port on its own only on a clear match.
+//!
+//! It often cannot tell: a laptop charging its battery takes what its PD
+//! contract allows whatever the processor does, so extra load comes out of
+//! the battery's share and barely shows at the port.
 //!
 //! The processor is loaded in [`STEPS`] steps ([`STEP_ON`] busy, then
-//! [`STEP_OFF`] idle) after a [`LEAD_IN`] that gives the baseline. Each port's
-//! readings (1 Hz, from the charger's status pushes) are compared with the
-//! load as it actually ran:
+//! [`STEP_OFF`] idle) after a [`LEAD_IN`] that gives the baseline, with a
+//! [`TAIL`] of idle readings after the last step. Each port's readings
+//! (1 Hz, from the charger's status pushes) are compared with the load as it
+//! actually ran, delayed by each lag from 0 to [`MAX_LAG`] seconds (fans,
+//! turbo and the charger's own averaging lag the response); the lag that
+//! fits best is used:
 //!
 //! * **Correlation** (Pearson's r) between the port's watts and the load
-//!   reference: the share of the second before each reading during which
-//!   the load was on (the charger's reading covers roughly the last second).
-//!   r measures how far the rise stands out from the port's own noise: with
-//!   the residual noise σ and a rise of b watts, r ≈ 0.82 when b = 3σ and
-//!   r ≈ 0.69 when b = 2σ.
+//!   reference: the share of the second before each reading (less the lag)
+//!   during which the load was on. r measures how far the rise stands out
+//!   from the port's own noise: with the residual noise σ and a rise of b
+//!   watts, r ≈ 0.82 when b = 3σ and r ≈ 0.69 when b = 2σ.
 //! * **Rise**: the fitted rise in watts at full load, against
 //!   [`MIN_RISE_WATTS`]. A laptop's draw rises by 5–30 W under full load; a
 //!   phone's or an idle port's readings move well under 1 W.
+//! * **Noise**: the median absolute deviation of the readings around the
+//!   fit (scaled to match σ for normal noise), so one spike does not hide
+//!   or fake a step.
 //! * **Steps**: how many load steps the port rose with, by at least
 //!   [`MIN_STEP_WATTS`] and twice its noise ([`STEP_NOISE_FACTOR`]) over
 //!   the idle readings around that step.
@@ -37,9 +49,18 @@ pub const LEAD_IN: Duration = Duration::from_secs(3);
 /// Load steps per test.
 pub const STEPS: usize = 3;
 /// How long each step loads the processor.
-pub const STEP_ON: Duration = Duration::from_secs(2);
+pub const STEP_ON: Duration = Duration::from_secs(4);
 /// How long the processor rests after each step.
-pub const STEP_OFF: Duration = Duration::from_secs(3);
+pub const STEP_OFF: Duration = Duration::from_secs(4);
+/// Idle readings after the last step's rest, so a lagging response to it
+/// still has idle readings after it.
+pub const TAIL: Duration = Duration::from_secs(2);
+/// The longest delay, in whole seconds, between the load and the port's
+/// response that is looked for.
+pub const MAX_LAG: usize = 3;
+/// Scales a median absolute deviation to the standard deviation of normal
+/// noise.
+const MAD_SCALE: f64 = 1.4826;
 /// The rise at full load that counts in full towards the confidence.
 pub const MIN_RISE_WATTS: f64 = 5.0;
 /// A step counts as followed when the port rose this much with it ...
@@ -57,7 +78,7 @@ pub const RIVAL_AT: f64 = 0.50;
 
 /// The whole schedule from the first step's start, in seconds.
 pub fn schedule_secs() -> f64 {
-    STEPS as f64 * (STEP_ON + STEP_OFF).as_secs_f64()
+    STEPS as f64 * (STEP_ON + STEP_OFF).as_secs_f64() + TAIL.as_secs_f64()
 }
 
 /// Per-port power in watts at one moment.
@@ -94,8 +115,12 @@ pub struct PortScore {
     pub correlation: Option<f64>,
     /// The fitted rise at full load, in watts.
     pub rise: Option<f64>,
-    /// The readings' scatter around the fit, in watts.
+    /// The readings' scatter around the fit, in watts (a scaled median
+    /// absolute deviation).
     pub noise: Option<f64>,
+    /// The delay in whole seconds between the load and the response that
+    /// fit best.
+    pub lag: usize,
     /// Steps the port rose with, of `steps_seen` finished steps.
     pub steps_risen: usize,
     pub steps_seen: usize,
@@ -122,46 +147,117 @@ pub fn score(samples: &[(f64, Sample)], intervals: &[Interval]) -> [PortScore; P
     std::array::from_fn(|port| score_port(samples, intervals, port))
 }
 
+/// The median of `v` (empty: `None`).
+fn median(v: &[f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let m = s.len() / 2;
+    Some(if s.len() % 2 == 1 {
+        s[m]
+    } else {
+        (s[m - 1] + s[m]) / 2.0
+    })
+}
+
+/// The scaled median absolute deviation of `v`: σ for normal noise, and
+/// hardly moved by a few spikes.
+pub fn robust_noise(v: &[f64]) -> Option<f64> {
+    let m = median(v)?;
+    let dev: Vec<f64> = v.iter().map(|x| (x - m).abs()).collect();
+    median(&dev).map(|d| d * MAD_SCALE)
+}
+
+/// A least-squares fit of watts against the load reference.
+struct Fit {
+    rise: Option<f64>,
+    correlation: Option<f64>,
+    noise: Option<f64>,
+}
+
+/// `points`: `(load reference, watts)`.
+fn fit(points: &[(f64, f64)]) -> Fit {
+    let mut out = Fit {
+        rise: None,
+        correlation: None,
+        noise: None,
+    };
+    if points.len() < 4 {
+        return out;
+    }
+    let n = points.len() as f64;
+    let mx = points.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = points.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for &(x, y) in points {
+        sxx += (x - mx) * (x - mx);
+        syy += (y - my) * (y - my);
+        sxy += (x - mx) * (y - my);
+    }
+    if sxx > 1e-9 {
+        let b = sxy / sxx;
+        out.rise = Some(b);
+        // A flat port (an idle one reads exactly 0) has no correlation.
+        if syy > 1e-9 {
+            out.correlation = Some(sxy / (sxx * syy).sqrt());
+            let residuals: Vec<f64> = points.iter().map(|&(x, y)| y - my - b * (x - mx)).collect();
+            out.noise = robust_noise(&residuals);
+        }
+    }
+    out
+}
+
 fn score_port(samples: &[(f64, Sample)], intervals: &[Interval], port: usize) -> PortScore {
-    let points: Vec<(f64, f64, f64)> = samples
+    let readings: Vec<(f64, f64)> = samples
         .iter()
-        .filter_map(|(t, s)| s[port].map(|w| (*t, load_share(intervals, *t), w)))
+        .filter_map(|(t, s)| s[port].map(|w| (*t, w)))
         .collect();
+    let mut best: Option<(usize, PortScore)> = None;
+    for lag in 0..=MAX_LAG {
+        let s = score_at_lag(&readings, intervals, lag as f64);
+        let r = s.correlation.unwrap_or(f64::NEG_INFINITY);
+        let better = best.as_ref().is_none_or(|(_, b)| {
+            let br = b.correlation.unwrap_or(f64::NEG_INFINITY);
+            s.confidence > b.confidence || (s.confidence == b.confidence && r > br)
+        });
+        if better {
+            best = Some((lag, s));
+        }
+    }
+    let (lag, mut out) = best.unwrap_or_default();
+    out.lag = lag;
+    out
+}
+
+/// Score one port with the load reference delayed by `lag` seconds.
+fn score_at_lag(readings: &[(f64, f64)], intervals: &[Interval], lag: f64) -> PortScore {
+    // (time, load reference, watts)
+    let points: Vec<(f64, f64, f64)> = readings
+        .iter()
+        .map(|&(t, w)| (t, load_share(intervals, t - lag), w))
+        .collect();
+    let f = fit(&points.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>());
     let mut out = PortScore {
         readings: points.len(),
         idle: !points.is_empty() && points.iter().all(|p| p.2 < IDLE_WATTS),
+        correlation: f.correlation,
+        rise: f.rise,
+        noise: f.noise,
         ..PortScore::default()
     };
-    if points.len() >= 4 {
-        let n = points.len() as f64;
-        let mx = points.iter().map(|p| p.1).sum::<f64>() / n;
-        let my = points.iter().map(|p| p.2).sum::<f64>() / n;
-        let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
-        for &(_, x, y) in &points {
-            sxx += (x - mx) * (x - mx);
-            syy += (y - my) * (y - my);
-            sxy += (x - mx) * (y - my);
-        }
-        if sxx > 1e-9 {
-            let b = sxy / sxx;
-            out.rise = Some(b);
-            // A flat port (an idle one reads exactly 0) has no correlation.
-            if syy > 1e-9 {
-                let r = sxy / (sxx * syy).sqrt();
-                out.correlation = Some(r);
-                out.noise = Some((syy * (1.0 - r * r) / n).max(0.0).sqrt());
-            }
-        }
-    }
-    // Step by step: the readings while on against the idle ones around it.
+    // Step by step: the readings while on against the idle ones around it,
+    // all shifted by the lag.
     for (k, &(start, end)) in intervals.iter().enumerate() {
         let Some(end) = end else { continue };
+        let (start, end) = (start + lag, end + lag);
         let before_lo = if k == 0 {
             f64::NEG_INFINITY
         } else {
-            intervals[k - 1].1.unwrap_or(start)
+            intervals[k - 1].1.map_or(start, |e| e + lag)
         };
-        let after_hi = intervals.get(k + 1).map_or(f64::INFINITY, |i| i.0);
+        let after_hi = intervals.get(k + 1).map_or(f64::INFINITY, |i| i.0 + lag);
         let pick = |lo: f64, hi: f64, on: bool| -> Vec<f64> {
             points
                 .iter()
@@ -216,6 +312,10 @@ pub fn decide(scores: &[PortScore; PORT_COUNT]) -> Outcome {
         Outcome::NoMatch((scores[best].confidence >= 0.01).then_some(best))
     }
 }
+
+/// Why the load test may find nothing, for its results.
+pub const WHY_IT_MAY_FAIL: &str = "A charging laptop takes the same power whatever the processor \
+                                   does, so the load often doesn't show at the charger.";
 
 /// "rose with all 3 load steps", "rose with 2 of 3 load steps".
 pub fn steps_text(risen: usize) -> String {
@@ -554,15 +654,13 @@ impl RunView {
                 PORT_NAMES[a], PORT_NAMES[b]
             ),
             Stage::Done(Outcome::NoMatch(Some(p))) if self.scores[p].percent() >= 10 => format!(
-                "Best match {}, {}%: too weak to tell.",
+                "Best match {}, {}%: too weak to tell. {WHY_IT_MAY_FAIL}",
                 PORT_NAMES[p],
                 self.scores[p].percent()
             ),
-            Stage::Done(Outcome::NoMatch(_)) => "No port changed with the load. If this computer \
-                                                 is on another charger, or already draws all the \
-                                                 power its port offers, the load doesn't show \
-                                                 here."
-                .into(),
+            Stage::Done(Outcome::NoMatch(_)) => {
+                format!("No port changed with the load. {WHY_IT_MAY_FAIL}")
+            }
             Stage::Cancelled => "The processor load stopped at once. No port is labelled.".into(),
         }
     }
@@ -702,14 +800,92 @@ pub(crate) mod tests {
         score(&trace(f), &planned())
     }
 
+    /// C1's watts relative to its baseline in a real run on a ThinkPad T16
+    /// charging from C1 of an A2687, one a second from the start of the 3 s
+    /// lead-in, with the schedule of the time (2 s busy, 3 s idle, three
+    /// times).
+    pub const T16_C1: [f64; 18] = [
+        3.0, 0.0, -3.0, -2.0, 0.0, -1.0, -3.0, 4.0, 3.5, -2.0, 0.0, -3.0, -3.0, -2.0, -6.0, 12.0,
+        2.0, -11.0,
+    ];
+
+    /// That run's load steps and readings (C1 at about 60 W, nothing else).
+    pub fn t16_run() -> (Vec<(f64, Sample)>, Vec<Interval>) {
+        let intervals = vec![(0.0, Some(2.0)), (5.0, Some(7.0)), (10.0, Some(12.0))];
+        let samples = T16_C1
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (i as f64 - 3.0 + 0.3, [Some(60.0 + d), Some(0.0), Some(0.0)]))
+            .collect();
+        (samples, intervals)
+    }
+
+    /// The real run's ±10 W of noise and no response: inconclusive with
+    /// every lag, and nothing is labelled.
+    #[test]
+    fn real_t16_run_is_inconclusive() {
+        let (samples, intervals) = t16_run();
+        let s = score(&samples, &intervals);
+        assert!(s[0].confidence < RIVAL_AT, "{:?}", s[0]);
+        assert!(s[0].percent() < 10, "{:?}", s[0]);
+        assert!(s[0].noise.unwrap() > 2.0, "{:?}", s[0]);
+        assert!(matches!(decide(&s), Outcome::NoMatch(_)), "{s:?}");
+        // One lag at a time: none labels C1 either.
+        for lag in 0..=MAX_LAG {
+            let readings: Vec<(f64, f64)> =
+                samples.iter().map(|(t, s)| (*t, s[0].unwrap())).collect();
+            let p = score_at_lag(&readings, &intervals, lag as f64);
+            assert!(p.confidence < LABEL_AT, "lag {lag}: {p:?}");
+        }
+    }
+
+    /// A response 2 s late is found at lag 2, and scores as well as one on
+    /// time.
+    #[test]
+    fn lagging_response_is_found() {
+        let iv = planned();
+        let first = -(LEAD_IN.as_secs() as i32);
+        let samples: Vec<(f64, Sample)> = (first..schedule_secs() as i32)
+            .enumerate()
+            .map(|(i, t)| {
+                let t = f64::from(t) + 0.3;
+                let x = load_share(&iv, t - 2.0);
+                (
+                    t,
+                    [
+                        Some(50.0 + 9.0 * x + 0.3 * noise(21, i)),
+                        Some(0.0),
+                        Some(0.0),
+                    ],
+                )
+            })
+            .collect();
+        let s = score(&samples, &iv);
+        assert_eq!(s[0].lag, 2, "{:?}", s[0]);
+        assert_eq!(s[0].steps_risen, 3, "{:?}", s[0]);
+        assert_eq!(decide(&s), Outcome::Port(0));
+    }
+
+    /// The median absolute deviation ignores a spike that a standard
+    /// deviation would not.
+    #[test]
+    fn noise_is_robust() {
+        let v = [1.0, -1.0, 0.5, -0.5, 0.0, 1.0, -1.0, 40.0];
+        let n = robust_noise(&v).unwrap();
+        assert!(n < 1.5, "{n}");
+        assert_eq!(robust_noise(&[]), None);
+        assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(&[4.0, 1.0, 2.0, 3.0]), Some(2.5));
+    }
+
     #[test]
     fn schedule() {
-        assert_eq!(schedule_secs(), 15.0);
+        assert_eq!(schedule_secs(), 26.0);
         let iv = planned();
         assert_eq!(load_share(&iv, 1.0), 1.0);
         assert!((load_share(&iv, 0.3) - 0.3).abs() < 1e-9);
-        assert!((load_share(&iv, 2.3) - 0.7).abs() < 1e-9);
-        assert_eq!(load_share(&iv, 4.0), 0.0);
+        assert!((load_share(&iv, 4.3) - 0.7).abs() < 1e-9);
+        assert_eq!(load_share(&iv, 6.0), 0.0);
         assert_eq!(load_share(&[(0.0, None)], 10.0), 1.0, "still on");
     }
 
@@ -835,18 +1011,18 @@ pub(crate) mod tests {
         assert_eq!(r.tick(at(3.25)), Some(Step::LoadOn));
         assert!(r.load_on());
         assert!((r.samples()[0].0 + 2.25).abs() < 1e-6);
-        assert_eq!(r.tick(at(4.0)), None);
-        assert_eq!(r.tick(at(5.3)), Some(Step::LoadOff));
         assert_eq!(r.tick(at(6.0)), None);
-        assert_eq!(r.tick(at(8.3)), Some(Step::LoadOn));
-        assert_eq!(r.tick(at(10.4)), Some(Step::LoadOff));
-        assert_eq!(r.tick(at(13.3)), Some(Step::LoadOn));
-        assert_eq!(r.tick(at(15.3)), Some(Step::LoadOff));
+        assert_eq!(r.tick(at(7.3)), Some(Step::LoadOff));
+        assert_eq!(r.tick(at(8.0)), None);
+        assert_eq!(r.tick(at(11.3)), Some(Step::LoadOn));
+        assert_eq!(r.tick(at(15.4)), Some(Step::LoadOff));
+        assert_eq!(r.tick(at(19.3)), Some(Step::LoadOn));
+        assert_eq!(r.tick(at(23.3)), Some(Step::LoadOff));
         assert_eq!(r.intervals().len(), STEPS);
-        assert_eq!(r.tick(at(17.0)), None);
-        assert!(matches!(r.tick(at(18.3)), Some(Step::Finished(_))));
-        assert!(!r.active() && !r.cancel(at(19.0)));
-        r.push(at(19.0), [None; 3]);
+        assert_eq!(r.tick(at(28.0)), None, "the idle tail");
+        assert!(matches!(r.tick(at(29.3)), Some(Step::Finished(_))));
+        assert!(!r.active() && !r.cancel(at(30.0)));
+        r.push(at(30.0), [None; 3]);
         assert_eq!(r.samples().len(), 1, "no readings after the end");
 
         let mut r = Run::new(t0, 2);
@@ -863,7 +1039,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let mut r = Run::new(t0, 1);
         let mut last = None;
-        for tenth in 0..200 {
+        for tenth in 0..320 {
             let now = t0 + Duration::from_millis(tenth * 100);
             if let Some(s) = r.tick(now) {
                 last = Some(s);
@@ -909,8 +1085,8 @@ pub(crate) mod tests {
         let c = r.view(at(4.4)).changes(0);
         assert_eq!(c.len(), 4);
         assert!((c[3].1 - 8.0).abs() < 1e-9 && c[0].1.abs() < 1e-9);
-        r.tick(at(5.0));
-        assert!(r.view(at(5.1)).banner().contains("resting after step 1"));
+        r.tick(at(7.0));
+        assert!(r.view(at(7.1)).banner().contains("resting after step 1"));
 
         // A finished match names the port, its score and its evidence.
         let s = trace(|p, x, _| Some([50.0 + 9.0 * x, 16.0, 0.0][p]));
@@ -941,6 +1117,7 @@ pub(crate) mod tests {
         assert!(v.announcement().starts_with("C1 powers this computer"));
         v.stage = Stage::Done(Outcome::NoMatch(None));
         assert!(v.detail().starts_with("No port changed with the load"));
+        assert!(v.detail().ends_with(WHY_IT_MAY_FAIL), "{}", v.detail());
         v.stage = Stage::Done(Outcome::Several(0, 2));
         assert!(v.detail().starts_with("C1 and C3 both changed"));
         assert!(v.retries(), "a first try is run again");

@@ -403,9 +403,10 @@ pub fn port_basis(t: &ThisComputer, now_unix: u64) -> String {
 /// Why nothing is labelled, as a sentence.
 pub fn miss_text(m: &Miss) -> String {
     match *m {
-        Miss::NoChange => "No port changed with the load. If this computer already draws all the \
-                           power its port offers, extra load doesn't show at the charger."
-            .into(),
+        Miss::NoChange => format!(
+            "No port changed with the load. {}",
+            load_test::WHY_IT_MAY_FAIL
+        ),
         Miss::Weak { port, percent } => {
             format!(
                 "Best match {}, {percent}%: too weak to tell.",

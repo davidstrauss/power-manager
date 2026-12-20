@@ -328,7 +328,7 @@
                                   <object class="AdwPreferencesGroup" id="test_group">
                                     <property name="visible">False</property>
                                     <property name="title">Finding This Computer's Port</property>
-                                    <property name="description">The processor is loaded in three steps of 2 seconds, and each port's power is compared with them. Fans may spin up. The chart shows only the charger's own readings.</property>
+                                    <property name="description">The processor is loaded in three steps of 4 seconds, and each port's power is compared with them. Fans may spin up. The chart shows only the charger's own readings.</property>
                                     <property name="header-suffix">
                                       <object class="GtkBox">
                                         <property name="spacing">6</property>
