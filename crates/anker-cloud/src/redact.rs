@@ -17,6 +17,9 @@ const SECRET_KEYS: &[&str] = &[
     "server_secret_info",
     "client_secret_info",
     "geo_key",
+    // The guest credential: a server-issued install ID.
+    "x-terminal-id",
+    "terminal_id",
 ];
 
 /// Keys that are personal but not secret: partly masked.

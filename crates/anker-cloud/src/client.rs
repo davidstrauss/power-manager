@@ -1,5 +1,5 @@
-//! The HTTP client. Every call here is a read (login creates a token, nothing
-//! else changes server state).
+//! The HTTP client. Every call here is a read (login creates a token and
+//! `request_terminal_id` a guest ID; nothing else changes server state).
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use crate::crypto::LoginCrypto;
 use crate::error::{Error, Result};
 use crate::model::{self, Device, LoginInfo, OtaUpdate};
 use crate::redact;
-use crate::request::{self, ClientInfo, Credentials, OtaCheckParams, RequestSpec};
+use crate::request::{self, Auth, ClientInfo, Credentials, OtaCheckParams, RequestSpec};
 
 /// Receives diagnostic lines (requests and responses, secrets masked).
 pub type TraceFn = Box<dyn Fn(&str) + Send + Sync>;
@@ -17,7 +17,7 @@ pub type TraceFn = Box<dyn Fn(&str) + Send + Sync>;
 pub struct AnkerClient {
     http: reqwest::Client,
     info: ClientInfo,
-    creds: Option<Credentials>,
+    auth: Option<Auth>,
     trace: Option<TraceFn>,
 }
 
@@ -43,13 +43,22 @@ impl AnkerClient {
         Ok(AnkerClient {
             http,
             info,
-            creds: None,
+            auth: None,
             trace: None,
         })
     }
 
     pub fn with_credentials(mut self, creds: Credentials) -> Self {
-        self.creds = Some(creds);
+        self.auth = Some(Auth::User(creds));
+        self
+    }
+
+    /// Act as the app does in guest mode, with a terminal ID from
+    /// [`AnkerClient::request_terminal_id`].
+    pub fn with_guest(mut self, terminal_id: impl Into<String>) -> Self {
+        self.auth = Some(Auth::Guest {
+            terminal_id: terminal_id.into(),
+        });
         self
     }
 
@@ -72,10 +81,14 @@ impl AnkerClient {
         }
     }
 
-    fn creds(&self) -> Result<&Credentials> {
-        self.creds
+    fn auth(&self) -> Result<&Auth> {
+        self.auth
             .as_ref()
             .ok_or_else(|| Error::NotLoggedIn("not logged in".into()))
+    }
+
+    fn now_s() -> i64 {
+        chrono::Utc::now().timestamp()
     }
 
     /// Send a request and check the Anker envelope.
@@ -150,16 +163,25 @@ impl AnkerClient {
         let spec = request::login(&self.info, email, password, &crypto, now_ms);
         let resp = self.execute(&spec).await?;
         let info = model::parse_login(&resp.url, &resp.body)?;
-        self.creds = Some(Credentials {
+        self.auth = Some(Auth::User(Credentials {
             user_id: info.user_id.clone(),
             auth_token: info.auth_token.clone(),
-        });
+        }));
         Ok((info, resp))
+    }
+
+    /// `POST /passport/terminal_id`: a fresh guest terminal ID, no account
+    /// needed. Keep it and pass it to [`AnkerClient::with_guest`].
+    pub async fn request_terminal_id(&self) -> Result<(String, ApiResponse)> {
+        let spec = request::terminal_id(&self.info, Self::now_s());
+        let resp = self.execute(&spec).await?;
+        let id = model::parse_terminal_id(&resp.url, &resp.body)?;
+        Ok((id, resp))
     }
 
     /// Devices bound to the account.
     pub async fn devices(&self) -> Result<(Vec<Device>, ApiResponse)> {
-        let spec = request::bind_devices(&self.info, self.creds()?);
+        let spec = request::bind_devices(&self.info, self.auth()?, Self::now_s());
         let resp = self.execute(&spec).await?;
         Ok((model::parse_devices(&resp.body), resp))
     }
@@ -171,7 +193,8 @@ impl AnkerClient {
         version: &str,
         params: &OtaCheckParams,
     ) -> Result<(Vec<OtaUpdate>, ApiResponse)> {
-        let spec = request::ota_check(&self.info, self.creds()?, sn, version, params)?;
+        let spec =
+            request::ota_check(&self.info, self.auth()?, Self::now_s(), sn, version, params)?;
         let resp = self.execute(&spec).await?;
         Ok((model::parse_ota(&resp.body), resp))
     }
@@ -181,7 +204,7 @@ impl AnkerClient {
         &self,
         devices: &[(String, String)],
     ) -> Result<(Vec<OtaUpdate>, ApiResponse)> {
-        let spec = request::ota_batch(&self.info, self.creds()?, devices)?;
+        let spec = request::ota_batch(&self.info, self.auth()?, Self::now_s(), devices)?;
         let resp = self.execute(&spec).await?;
         Ok((model::parse_ota(&resp.body), resp))
     }

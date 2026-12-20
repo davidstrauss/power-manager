@@ -82,9 +82,30 @@ pub fn gtoken(user_id: &str) -> String {
     hex::encode(Md5::digest(user_id.as_bytes()))
 }
 
+/// The guest (visitor) secret for Anker's production servers. The test
+/// environments (ci, qa, qa_jc, beta) use `MM*_7_yxdHm8kQco8AyC`.
+pub const VISITOR_SECRET: &str = "Au_9BYv9ww2VWqD9rCW@";
+
+/// `X-Auth-Token` when nobody is signed in: lowercase hex SHA-1 of the Unix
+/// time in seconds followed by [`VISITOR_SECRET`].
+/// The same seconds go in `X-Auth-TS`.
+pub fn guest_token(unix_s: i64) -> String {
+    use sha1::{Digest, Sha1};
+    hex::encode(Sha1::digest(format!("{unix_s}{VISITOR_SECRET}").as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_token_is_sha1_of_time_and_secret() {
+        // printf '%s' '1700000000Au_9BYv9ww2VWqD9rCW@' | sha1sum
+        assert_eq!(
+            guest_token(1_700_000_000),
+            "cb32e21eef77973a1035553898952985725abb31"
+        );
+    }
 
     // Vector computed independently with Python `cryptography` 51.0.1 using the
     // anker-solix-api algorithm; private scalar = sha256("anker-fw test vector").

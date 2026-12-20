@@ -1,8 +1,10 @@
-//! anker-fw: sign in to your Anker account, see which firmware Anker offers
-//! for your Prime chargers, and download and verify the images.
+//! anker-fw: sign in to your Anker account (or act as the Anker app's guest
+//! mode), see which firmware Anker offers for your Prime chargers, and
+//! download and verify the images.
 //!
 //! Read-only against Anker's servers. Never talks Bluetooth, never flashes.
 
+mod guest;
 mod report;
 mod session;
 
@@ -113,6 +115,15 @@ struct CheckArgs {
     /// Which OTA endpoint(s) to query.
     #[arg(long, value_enum, default_value = "both")]
     endpoint: Endpoint,
+    /// Ask without signing in, as the Anker app's guest mode does (no session needed).
+    #[arg(long)]
+    guest: bool,
+    /// With --guest: server region [default: from --country, else com].
+    #[arg(long, requires = "guest")]
+    region: Option<Region>,
+    /// With --guest: Country header, ISO 3166 alpha-2 [default: US for com, DE for eu].
+    #[arg(long, requires = "guest")]
+    country: Option<String>,
 }
 
 const EXIT_ERROR: u8 = 1;
@@ -194,10 +205,13 @@ fn prompt_line(prompt: &str) -> Result<String, u8> {
 
 // ---------------------------------------------------------------------------
 
-async fn login(dir: &Path, a: LoginArgs, verbose: bool) -> CmdResult {
-    let country = a.country.as_deref().map(str::to_ascii_uppercase);
-    let region = a
-        .region
+/// `--region` / `--country` with the defaults `login` documents.
+fn region_and_country(
+    region: Option<Region>,
+    country: Option<&str>,
+) -> Result<(Region, String), u8> {
+    let country = country.map(str::to_ascii_uppercase);
+    let region = region
         .or_else(|| country.as_deref().map(Region::for_country))
         .unwrap_or(Region::Com);
     let country = country.unwrap_or_else(|| region.default_country().to_string());
@@ -206,6 +220,11 @@ async fn login(dir: &Path, a: LoginArgs, verbose: bool) -> CmdResult {
             "--country {country:?} must be a 2-letter code"
         )));
     }
+    Ok((region, country))
+}
+
+async fn login(dir: &Path, a: LoginArgs, verbose: bool) -> CmdResult {
+    let (region, country) = region_and_country(a.region, a.country.as_deref())?;
     let email = match a.email {
         Some(e) => e,
         None => prompt_line("Anker account e-mail: ")?,
@@ -388,20 +407,63 @@ async fn devices(dir: &Path, raw: bool, verbose: bool) -> CmdResult {
     Ok(())
 }
 
+/// A client in the app's guest mode: reuse the saved terminal ID, or ask
+/// `/passport/terminal_id` for one and save it.
+async fn guest_client(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<AnkerClient, u8> {
+    let (region, country) = region_and_country(a.region, a.country.as_deref())?;
+    let mut info = ClientInfo::new(region, &country, "");
+    info.model_type = "PHONE".into(); // what the app sends
+    let mut client = AnkerClient::new(info).map_err(|e| fail_api("setup", &e))?;
+    install_trace(&mut client, verbose);
+    let terminal_id = match guest::load(dir).map_err(fail)? {
+        Some(g) => g.terminal_id,
+        None => {
+            println!(
+                "Guest mode: asking {} for a terminal ID (POST /passport/terminal_id) ...",
+                region.base_url()
+            );
+            let (id, _) = client
+                .request_terminal_id()
+                .await
+                .map_err(|e| fail_api("guest terminal ID", &e))?;
+            let p = guest::save(
+                dir,
+                &guest::Guest {
+                    terminal_id: id.clone(),
+                    created_at: now(),
+                },
+            )
+            .map_err(fail)?;
+            println!("  saved to {} (mode 0600)", p.display());
+            id
+        }
+    };
+    println!(
+        "Guest mode on the {region} server (country {country}), terminal ID {}",
+        redact::token(&terminal_id)
+    );
+    Ok(client.with_guest(terminal_id))
+}
+
 /// Everything `check` learned, for `download`.
 struct CheckOutcome {
     sn: String,
     responses: Vec<(&'static str, Value)>,
     updates: Vec<OtaUpdate>,
+    client: AnkerClient,
 }
 
 async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome, u8> {
-    let (client, _s) = client_from_session(dir, verbose)?;
+    let client = if a.guest {
+        guest_client(dir, a, verbose).await?
+    } else {
+        client_from_session(dir, verbose)?.0
+    };
     let sn = a.sn.trim().to_string();
 
-    // Fill version / MAC from the device list unless given.
+    // Fill version / MAC from the device list unless given (guests have none).
     let mut dev: Option<Device> = None;
-    if a.version.is_none() || a.mac.is_none() {
+    if !a.guest && (a.version.is_none() || a.mac.is_none()) {
         match client.devices().await {
             Ok((devs, _)) => {
                 dev = devs.into_iter().find(|d| d.sn.eq_ignore_ascii_case(&sn));
@@ -452,6 +514,7 @@ async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome,
         sn: sn.clone(),
         responses: Vec::new(),
         updates: Vec::new(),
+        client,
     };
     let mut failures = 0;
     let mut attempts = 0;
@@ -459,7 +522,7 @@ async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome,
     if matches!(a.endpoint, Endpoint::Single | Endpoint::Both) {
         attempts += 1;
         println!("\n== POST /app/ota/{sn}/ALL/update/{version}");
-        match client.ota_check(&sn, &version, &params).await {
+        match out.client.ota_check(&sn, &version, &params).await {
             Ok((ups, resp)) => {
                 println!(
                     "HTTP {}. Raw response:\n{}",
@@ -480,7 +543,7 @@ async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome,
         attempts += 1;
         println!("\n== POST /app/ota/batch/check_update");
         let ver = a.version.clone().unwrap_or_default();
-        match client.ota_batch(&[(sn.clone(), ver)]).await {
+        match out.client.ota_batch(&[(sn.clone(), ver)]).await {
             Ok((ups, resp)) => {
                 println!(
                     "HTTP {}. Raw response:\n{}",
@@ -498,7 +561,26 @@ async fn check(dir: &Path, a: &CheckArgs, verbose: bool) -> Result<CheckOutcome,
         }
     }
     if failures == attempts {
+        if a.guest {
+            eprintln!(
+                "  note: if Anker no longer accepts the saved guest terminal ID, delete {} and retry",
+                guest::guest_path(dir).display()
+            );
+        }
         return Err(EXIT_ERROR);
+    }
+    if a.guest
+        && out
+            .updates
+            .iter()
+            .all(|u| u.images.is_empty() && u.current_version.is_none())
+    {
+        println!(
+            "\nNote: Anker accepted the guest request but returned an empty answer (no current version, no \
+             package). In tests (2026-12-20) guest checks for an A2687 always came back this way, even with \
+             --version 1.0.0.0, so an empty guest answer does not prove the firmware is current. A signed-in \
+             `anker-fw check {sn}` is the authoritative answer."
+        );
     }
     Ok(out)
 }
@@ -537,7 +619,7 @@ async fn download(dir: &Path, a: &CheckArgs, out: Option<PathBuf>, verbose: bool
         return Ok(());
     }
 
-    let client = reqwest_client(dir, verbose)?;
+    let client = &co.client;
     println!(
         "\nDownloading {} image(s) to {} ...",
         images.len(),
@@ -612,8 +694,4 @@ async fn download(dir: &Path, a: &CheckArgs, out: Option<PathBuf>, verbose: bool
         return Err(EXIT_INTEGRITY);
     }
     Ok(())
-}
-
-fn reqwest_client(dir: &Path, verbose: bool) -> Result<AnkerClient, u8> {
-    client_from_session(dir, verbose).map(|(c, _)| c)
 }

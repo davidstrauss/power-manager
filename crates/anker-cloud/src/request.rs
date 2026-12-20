@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::crypto::{LoginCrypto, gtoken};
+use crate::crypto::{LoginCrypto, gtoken, guest_token};
 use crate::error::{Error, Result};
 use crate::redact;
 use crate::region::Region;
@@ -13,6 +13,7 @@ pub const APP_VERSION: &str = "3.26.1";
 pub const APP_NAME: &str = "anker_power";
 
 pub const PATH_LOGIN: &str = "/passport/login";
+pub const PATH_TERMINAL_ID: &str = "/passport/terminal_id";
 pub const PATH_BIND_DEVICES: &str = "/power_service/v1/app/get_relate_and_bind_devices";
 pub const PATH_OTA_BATCH: &str = "/app/ota/batch/check_update";
 /// The app's default `{current_version}` when it does not know one.
@@ -67,6 +68,24 @@ pub struct Credentials {
     pub auth_token: String,
 }
 
+/// How a request authenticates.
+#[derive(Debug, Clone)]
+pub enum Auth {
+    /// A signed-in account: `X-Auth-Token` + `gtoken`.
+    User(Credentials),
+    /// The app's guest mode (nobody signed in): `X-Auth-Token` =
+    /// [`guest_token`] of the current second, `X-Auth-TS` = that second, and
+    /// `X-Terminal-ID` = the ID `/passport/terminal_id` handed out (empty when
+    /// asking for one).
+    Guest { terminal_id: String },
+}
+
+impl From<Credentials> for Auth {
+    fn from(c: Credentials) -> Self {
+        Auth::User(c)
+    }
+}
+
 /// A fully specified HTTP request.
 #[derive(Debug, Clone)]
 pub struct RequestSpec {
@@ -103,7 +122,8 @@ impl RequestSpec {
 }
 
 /// Headers every request carries, plus auth if given.
-pub fn common_headers(info: &ClientInfo, creds: Option<&Credentials>) -> Vec<(String, String)> {
+/// `now_s` (Unix seconds) only matters for [`Auth::Guest`].
+pub fn common_headers(info: &ClientInfo, auth: Option<&Auth>, now_s: i64) -> Vec<(String, String)> {
     let mut h: Vec<(String, String)> = vec![
         ("Content-Type".into(), "application/json".into()),
         ("App-Name".into(), APP_NAME.into()),
@@ -117,11 +137,36 @@ pub fn common_headers(info: &ClientInfo, creds: Option<&Credentials>) -> Vec<(St
         ("Timezone".into(), info.timezone.clone()),
         ("X-App-Key".into(), String::new()),
     ];
-    if let Some(c) = creds {
-        h.push(("X-Auth-Token".into(), c.auth_token.clone()));
-        h.push(("gtoken".into(), gtoken(&c.user_id)));
+    match auth {
+        Some(Auth::User(c)) => {
+            h.push(("X-Auth-Token".into(), c.auth_token.clone()));
+            h.push(("gtoken".into(), gtoken(&c.user_id)));
+        }
+        Some(Auth::Guest { terminal_id }) => {
+            h.push(("X-Auth-Token".into(), guest_token(now_s)));
+            h.push(("X-Terminal-ID".into(), terminal_id.clone()));
+            h.push(("X-Auth-TS".into(), now_s.to_string()));
+        }
+        None => {}
     }
     h
+}
+
+/// `POST /passport/terminal_id` with `{"gen_key": ""}` and guest headers
+/// with an empty terminal ID.
+/// Returns `{"data": {"terminal_id": "<uuid>"}}`; no account needed.
+pub fn terminal_id(info: &ClientInfo, now_s: i64) -> RequestSpec {
+    let body = json!({ "gen_key": "" });
+    let auth = Auth::Guest {
+        terminal_id: String::new(),
+    };
+    RequestSpec {
+        method: "POST",
+        url: url(info, PATH_TERMINAL_ID),
+        headers: common_headers(info, Some(&auth), now_s),
+        body_for_log: Some(body.clone()),
+        body: Some(body),
+    }
 }
 
 fn url(info: &ClientInfo, path: &str) -> String {
@@ -147,7 +192,7 @@ pub fn login(
         "time_zone": info.tz_offset_ms,
         "transaction": now_ms.to_string(),
     });
-    let mut headers = common_headers(info, None);
+    let mut headers = common_headers(info, None, 0);
     headers.push(("Openudid".into(), info.openudid.clone()));
     // The log copy masks the password ciphertext and the e-mail.
     let log = redact::json(&body);
@@ -163,12 +208,12 @@ pub fn login(
 /// `POST /power_service/v1/app/get_relate_and_bind_devices` (body `{}`):
 /// devices bound to the account, with `device_sn`, `product_code`,
 /// `device_sw_version`, `bt_ble_mac`.
-pub fn bind_devices(info: &ClientInfo, creds: &Credentials) -> RequestSpec {
+pub fn bind_devices(info: &ClientInfo, auth: &Auth, now_s: i64) -> RequestSpec {
     let body = json!({});
     RequestSpec {
         method: "POST",
         url: url(info, PATH_BIND_DEVICES),
-        headers: common_headers(info, Some(creds)),
+        headers: common_headers(info, Some(auth), now_s),
         body_for_log: Some(body.clone()),
         body: Some(body),
     }
@@ -206,7 +251,8 @@ fn check_segment(what: &str, s: &str) -> Result<()> {
 /// `POST /app/ota/{sn}/ALL/update/{version}`.
 pub fn ota_check(
     info: &ClientInfo,
-    creds: &Credentials,
+    auth: &Auth,
+    now_s: i64,
     sn: &str,
     version: &str,
     p: &OtaCheckParams,
@@ -227,7 +273,7 @@ pub fn ota_check(
     Ok(RequestSpec {
         method: "POST",
         url: url(info, &format!("/app/ota/{sn}/ALL/update/{version}")),
-        headers: common_headers(info, Some(creds)),
+        headers: common_headers(info, Some(auth), now_s),
         body_for_log: Some(body.clone()),
         body: Some(body),
     })
@@ -237,7 +283,8 @@ pub fn ota_check(
 /// (body shape from anker-solix-api).
 pub fn ota_batch(
     info: &ClientInfo,
-    creds: &Credentials,
+    auth: &Auth,
+    now_s: i64,
     devices: &[(String, String)],
 ) -> Result<RequestSpec> {
     let mut list = Vec::new();
@@ -249,7 +296,7 @@ pub fn ota_batch(
     Ok(RequestSpec {
         method: "POST",
         url: url(info, PATH_OTA_BATCH),
-        headers: common_headers(info, Some(creds)),
+        headers: common_headers(info, Some(auth), now_s),
         body_for_log: Some(body.clone()),
         body: Some(body),
     })
@@ -272,11 +319,68 @@ mod tests {
         }
     }
 
-    fn creds() -> Credentials {
-        Credentials {
+    fn creds() -> Auth {
+        Auth::User(Credentials {
             user_id: "0123456789abcdef0123456789abcdef01234567".into(),
             auth_token: "TOKEN-0123456789abcdef".into(),
+        })
+    }
+
+    fn guest() -> Auth {
+        Auth::Guest {
+            terminal_id: "00000000-1111-4222-8333-444444444444".into(),
         }
+    }
+
+    #[test]
+    fn terminal_id_request() {
+        let r = terminal_id(&info(), 1_700_000_000);
+        assert_eq!(r.method, "POST");
+        assert_eq!(
+            r.url,
+            "https://ankerpower-api-eu.anker.com/passport/terminal_id"
+        );
+        assert_eq!(r.body.as_ref().unwrap(), &json!({"gen_key": ""}));
+        assert_eq!(
+            r.header("X-Auth-Token"),
+            Some("cb32e21eef77973a1035553898952985725abb31")
+        );
+        assert_eq!(r.header("X-Auth-TS"), Some("1700000000"));
+        assert_eq!(r.header("X-Terminal-ID"), Some(""));
+        assert!(r.header("gtoken").is_none());
+    }
+
+    #[test]
+    fn guest_headers() {
+        let r = ota_check(
+            &info(),
+            &guest(),
+            1_700_000_000,
+            "AQLDJW61G20701274",
+            "v1.6.1.0",
+            &OtaCheckParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.url,
+            "https://ankerpower-api-eu.anker.com/app/ota/AQLDJW61G20701274/ALL/update/v1.6.1.0"
+        );
+        assert_eq!(
+            r.header("X-Auth-Token"),
+            Some("cb32e21eef77973a1035553898952985725abb31")
+        );
+        assert_eq!(r.header("X-Auth-TS"), Some("1700000000"));
+        assert_eq!(
+            r.header("X-Terminal-ID"),
+            Some("00000000-1111-4222-8333-444444444444")
+        );
+        assert!(r.header("gtoken").is_none());
+        // Neither the token nor the terminal ID is printed in full.
+        let d = r.describe();
+        assert!(!d.contains("cb32e21eef77973a1035553898952985725abb31"));
+        assert!(!d.contains("00000000-1111-4222-8333-444444444444"));
+        let b = ota_batch(&info(), &guest(), 5, &[("SN1".into(), String::new())]).unwrap();
+        assert_eq!(b.header("X-Auth-TS"), Some("5"));
     }
 
     #[test]
@@ -329,7 +433,7 @@ mod tests {
 
     #[test]
     fn authed_headers() {
-        let r = bind_devices(&info(), &creds());
+        let r = bind_devices(&info(), &creds(), 0);
         assert_eq!(
             r.url,
             "https://ankerpower-api-eu.anker.com/power_service/v1/app/get_relate_and_bind_devices"
@@ -353,7 +457,7 @@ mod tests {
             sub_ota_way: 0,
             force_version: false,
         };
-        let r = ota_check(&i, &creds(), "AQ0123456789ABCD", "1.0.0.0", &p).unwrap();
+        let r = ota_check(&i, &creds(), 0, "AQ0123456789ABCD", "1.0.0.0", &p).unwrap();
         assert_eq!(
             r.url,
             "https://ankerpower-api.anker.com/app/ota/AQ0123456789ABCD/ALL/update/1.0.0.0"
@@ -363,18 +467,18 @@ mod tests {
             json!({"device_mac": "AABBCCDDEEFF", "sub_ota_way": 0, "force_version": 0,
                    "device_type": "A2687", "sub_package": 1})
         );
-        let r = ota_check(&i, &creds(), "SN1", "v1.2.3", &OtaCheckParams::default()).unwrap();
+        let r = ota_check(&i, &creds(), 0, "SN1", "v1.2.3", &OtaCheckParams::default()).unwrap();
         assert_eq!(
             r.body.unwrap(),
             json!({"device_mac": "", "sub_ota_way": 0, "force_version": 0})
         );
-        assert!(ota_check(&i, &creds(), "../x", "1", &OtaCheckParams::default()).is_err());
-        assert!(ota_check(&i, &creds(), "SN", "1/2", &OtaCheckParams::default()).is_err());
+        assert!(ota_check(&i, &creds(), 0, "../x", "1", &OtaCheckParams::default()).is_err());
+        assert!(ota_check(&i, &creds(), 0, "SN", "1/2", &OtaCheckParams::default()).is_err());
     }
 
     #[test]
     fn ota_batch_request() {
-        let r = ota_batch(&info(), &creds(), &[("SN1".into(), String::new())]).unwrap();
+        let r = ota_batch(&info(), &creds(), 0, &[("SN1".into(), String::new())]).unwrap();
         assert_eq!(
             r.url,
             "https://ankerpower-api-eu.anker.com/app/ota/batch/check_update"

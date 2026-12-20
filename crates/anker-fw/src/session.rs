@@ -80,13 +80,19 @@ pub fn load(dir: &Path) -> Result<Option<Session>, String> {
 
 /// Write atomically with mode 0600 in a 0700 directory.
 pub fn save(dir: &Path, s: &Session) -> Result<PathBuf, String> {
+    let data = serde_json::to_vec_pretty(s).expect("session serializes");
+    write_private(dir, "session.json", &data)
+}
+
+/// Write `dir/name` atomically with mode 0600, creating `dir` with mode 0700.
+pub fn write_private(dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf, String> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let p = session_path(dir);
-    let tmp = dir.join(".session.json.tmp");
+    let p = dir.join(name);
+    let tmp = dir.join(format!(".{name}.tmp"));
     let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -94,8 +100,7 @@ pub fn save(dir: &Path, s: &Session) -> Result<PathBuf, String> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    let data = serde_json::to_vec_pretty(s).expect("session serializes");
-    f.write_all(&data)
+    f.write_all(data)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))

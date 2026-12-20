@@ -140,6 +140,16 @@ pub fn parse_login(url: &str, envelope: &Value) -> Result<LoginInfo> {
     })
 }
 
+/// `data.terminal_id` of a `/passport/terminal_id` envelope.
+pub fn parse_terminal_id(url: &str, envelope: &Value) -> Result<String> {
+    let data = envelope.get("data").unwrap_or(&Value::Null);
+    get_str(data, &["terminal_id"]).ok_or_else(|| Error::Decode {
+        url: url.into(),
+        detail: "terminal_id response has no data.terminal_id".into(),
+        body: truncate(&crate::redact::json(envelope).to_string(), 2000),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // devices
 
@@ -302,6 +312,38 @@ mod tests {
     const OTA_SINGLE: &str = include_str!("../tests/fixtures/ota_single.json");
     const OTA_BATCH: &str = include_str!("../tests/fixtures/ota_batch.json");
     const OTA_NONE: &str = include_str!("../tests/fixtures/ota_none.json");
+    const TERMINAL_ID: &str = include_str!("../tests/fixtures/terminal_id.json");
+    const GUEST_SINGLE: &str = include_str!("../tests/fixtures/ota_guest_single.json");
+    const GUEST_BATCH: &str = include_str!("../tests/fixtures/ota_guest_batch.json");
+    const GUEST_NO_TOKEN: &str = include_str!("../tests/fixtures/ota_guest_no_token.json");
+
+    #[test]
+    fn terminal_id() {
+        let v = parse_envelope("u", TERMINAL_ID).unwrap();
+        assert_eq!(
+            parse_terminal_id("u", &v).unwrap(),
+            "00000000-1111-4222-8333-444444444444"
+        );
+        let v = serde_json::json!({"code": 0, "data": {}});
+        assert!(parse_terminal_id("u", &v).is_err());
+    }
+
+    /// Live guest answers for an A2687 (2026-12-20): HTTP 200, code 0, and
+    /// nothing offered.
+    #[test]
+    fn ota_guest_empty_answers() {
+        let v = parse_envelope("u", GUEST_SINGLE).unwrap();
+        let u = parse_ota(&v);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].need_update, Some(false));
+        assert_eq!(u[0].current_version, None);
+        assert!(u[0].images.is_empty());
+        let v = parse_envelope("u", GUEST_BATCH).unwrap();
+        assert!(parse_ota(&v).is_empty());
+        // Without any token the server says 401 / "token error".
+        let e = parse_envelope("u", GUEST_NO_TOKEN).unwrap_err();
+        assert_eq!(e.api().unwrap().code, 401);
+    }
 
     #[test]
     fn login_ok() {
