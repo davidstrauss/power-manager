@@ -48,8 +48,8 @@
       <image type="source" width="640" height="650">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/chargers.png</image>
     </screenshot>
     <screenshot>
-      <caption>Finding which port powers this computer by briefly loading the processor</caption>
-      <image type="source" width="640" height="800">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/this-computer-detection.png</image>
+      <caption>Confirming which port powers this laptop by switching it off for about a second</caption>
+      <image type="source" width="640" height="560">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/this-computer-detection.png</image>
     </screenshot>
     <screenshot>
       <caption>Installing a firmware update (experimental) needs the charger's serial number typed</caption>

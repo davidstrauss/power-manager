@@ -55,9 +55,10 @@ shot charger-dark.png 1 charger ports 640x1560 dark
 shot travel-mode.png travel charger travel 640x580 light
 shot chargers.png 1 chargers top 640x650 light
 shot airplane-networks.png travel airplane top 640x860 light
-# The load test in its second step: about 3 s of lead-in, then 2 s busy
-# and 3 s resting per step.
-shot this-computer-detection.png detect charger top 640x800 light 10.6
+# The switch test's result: the laptop alone on C1, so after the 3 s
+# notice C1 switches off, the laptop goes onto battery, C1 is back on and
+# confirmed (about 5 s in all).
+shot this-computer-detection.png detect charger top 640x560 light 8
 # The firmware update's confirmation, after the demo's fake check and
 # download (about 3 s).
 shot firmware-install.png 1 install firmware 640x900 light 7
