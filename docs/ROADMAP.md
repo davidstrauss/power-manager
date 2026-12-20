@@ -36,6 +36,7 @@ In order:
    - **Rounding:** each port is either 0 W or 15–140 W. If an even split would put a port under 15 W, the remainder goes to one port: the one in use, or else the lowest-numbered. The total never exceeds the budget.
    - **No laptop port detected:** the whole budget is split between the ports switched on.
    - **Recalculated** when a port is switched on or off, or when the "This Computer" port changes.
+   - **Preserves your own custom profile:** the custom profile stored on the charger (status `AB`) is saved before travel mode writes its limits, and restored, along with the previous charging mode, when travel mode ends.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
    - **SSID list:** a built-in starter list of 21 major in-flight network names ([airplane-ssids.toml](../crates/power-manager/data/airplane-ssids.toml)), matched ignoring case and punctuation. Generic names such as "Panasonic" only ever offer travel mode. The list is editable, plus "Mark this network as an airplane".
