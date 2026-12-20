@@ -18,7 +18,7 @@ On Fedora Silverblue or any Flatpak system. Nothing gets installed on the host e
 flatpak install --system flathub org.flatpak.Builder
 flatpak run org.flatpak.Builder --system --install-deps-from=flathub --force-clean --repo=repo build-dir flatpak/net.davidstrauss.PowerManager.json
 flatpak build-bundle repo power-manager.flatpak net.davidstrauss.PowerManager
-flatpak install --user -y power-manager.flatpak
+flatpak install --user -y --reinstall power-manager.flatpak
 flatpak run net.davidstrauss.PowerManager
 ```
 

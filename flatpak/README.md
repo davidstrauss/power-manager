@@ -14,8 +14,10 @@ The system installation (Silverblue's usual setup). Flatpak Builder's sandbox ca
 flatpak install --system flathub org.flatpak.Builder
 flatpak run org.flatpak.Builder --system --install-deps-from=flathub --force-clean --repo=repo build-dir flatpak/net.davidstrauss.PowerManager.json
 flatpak build-bundle repo power-manager.flatpak net.davidstrauss.PowerManager
-flatpak install --user -y power-manager.flatpak
+flatpak install --user -y --reinstall power-manager.flatpak
 ```
+
+`--reinstall` replaces an installed copy even when the version is unchanged, so the same commands install a fresh build over the last one. It also works for the first install.
 
 Or a per-user installation (keeps a second copy of the runtimes):
 
