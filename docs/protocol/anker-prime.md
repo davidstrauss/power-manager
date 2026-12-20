@@ -672,7 +672,13 @@ When the charging mode went to standard, C1's descriptor AC also changed its sec
 - Writing AI (`02 06` 0) acked 0x00 and set AA to 0; output read 0 W right after, as the ports renegotiated again.
 - AB now holds 15/45/0 W, the user's own stored profile.
 
-**Not yet run on the user's charger** (A2687, firmware v1.6.1.0, module `v0.0.5.2`). `prime-ctl selftest` tries each write below and restores it. Implemented in `prime_proto::settings` (bodies, reflecting field) and `prime_proto::a2687` (status decoding).
+**Selftest with the profile restore (`prime-ctl selftest`, 2026-12-20):** 17 writes, every one applied and restored. C1 was powering a device (21.5 W), so its switch was skipped.
+- The stored profile was saved as `AB = 04 00 00 0f 2d 00 3b 3b 00` (15/45/0 W, masks `3b 3b 00`).
+- The test profile 100/30/30 W replaced it. Writing it back in mode 2 and then switching to AI left `AB` byte-identical to the original, masks included (**Verified**). This is how travel mode puts the user's profile back.
+- Both mode-2 writes acked 0x04 and applied, as before.
+- Switching to standard mode changed C1's `AC` second-to-last byte from 02 to 03 again (renegotiation).
+
+`prime-ctl selftest` tries each write below and restores it (A2687, firmware v1.6.1.0, module `v0.0.5.2`). Implemented in `prime_proto::settings` (bodies, reflecting field) and `prime_proto::a2687` (status decoding).
 
 **Envelope.** Every write uses function byte `0x0F` and the brightness envelope of §13: `A1 01 21`, the fields as typed TLVs (`<tag> 02 01 <u8>` for a byte), then `FE 04 <u32 LE time>`. The reply `0A xx` (`4A xx`) starts with a status byte. LYJW131 found that an ack only proves the opcode exists (a garbage body to `02 1F` was acked), so **every write must be confirmed from status**. Port index: 0 = C1, 1 = C2, 2 = C3.
 
