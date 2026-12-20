@@ -1,0 +1,83 @@
+# Power Manager
+
+A GNOME app (Rust, GTK4, libadwaita), shipped as a Flatpak, for monitoring and configuring Anker Prime chargers over Bluetooth, without the Anker phone app. It currently supports the **A2687 (160W Prime Charger)**:
+
+- live per-port voltage, current and power;
+- brightness, port on/off, charging mode, screen-off time, orientation and automatic rotation;
+- automatic detection of which port powers this computer.
+
+You can sign in with your Anker account, or use it without one (guest mode).
+
+This is an unofficial project, not affiliated with Anker. What's done and what's planned is in [docs/ROADMAP.md](docs/ROADMAP.md). How the chargers talk, including what has and hasn't been confirmed on hardware, is in [docs/protocol/anker-prime.md](docs/protocol/anker-prime.md).
+
+## Build and run the app
+
+On Fedora Silverblue or any Flatpak system. Nothing gets installed on the host except Flatpaks. From the repository root:
+
+```sh
+flatpak install --system flathub org.flatpak.Builder
+flatpak run org.flatpak.Builder --system --install-deps-from=flathub --force-clean --repo=repo build-dir flatpak/net.davidstrauss.PowerManager.json
+flatpak build-bundle repo power-manager.flatpak net.davidstrauss.PowerManager
+flatpak install --user -y power-manager.flatpak
+flatpak run net.davidstrauss.PowerManager
+```
+
+- **This assumes a system-wide Flathub remote,** Silverblue's default. For a per-user Flathub, or if a step fails, see [flatpak/README.md](flatpak/README.md).
+- **The first build takes a while:** it downloads the GNOME SDK and Rust and compiles everything. Later builds reuse the cache.
+
+**Using it:**
+
+- Close the Anker app on your phone first. A charger accepts only one Bluetooth connection at a time.
+- A charger answers only to the account it's bound to:
+  - **Signing in** works with chargers added to your Anker account in the Anker app.
+  - **Guest mode** pairs chargers to this computer instead. Pairing needs a Bluetooth reset of the charger (hold its button for 7 s), and it takes the charger away from the Anker phone app.
+
+## Command-line tools
+
+Each tool runs in rootless Podman. Build from the repository root; each tool's README has the full details.
+
+| Tool | What it does | Writes to the charger? |
+|---|---|---|
+| [`prime-probe`](tools/prime-probe/README.md) | Steps through the Bluetooth handshake and status, printing every frame | No (read-only) |
+| [`prime-ctl`](tools/prime-ctl/README.md) | Reads status and changes one setting at a time, reading it back to confirm; `selftest` tries every setting and restores it | Yes |
+| [`anker-fw`](tools/anker-fw/README.md) | Signs in to Anker; lists your devices and your account ID; checks for and downloads firmware, verifying checksums | No (it never flashes) |
+
+For example, to get your account ID and then read a charger's status:
+
+```sh
+podman build -t localhost/anker-fw -f tools/anker-fw/Containerfile .
+podman run --rm -it -v anker-fw-state:/root/.local/state/anker-fw localhost/anker-fw login
+
+podman build -t localhost/prime-ctl -f tools/prime-ctl/Containerfile .
+podman run --rm -it --userns=keep-id --security-opt label=disable \
+  -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket -v prime-ctl-state:/state \
+  localhost/prime-ctl status <charger MAC> --user-id <account ID>
+```
+
+`anker-fw devices` prints each charger's Bluetooth MAC address.
+
+## Development
+
+The repository has a devcontainer ([.devcontainer/](.devcontainer/)) with Fedora 45, Rust, GTK4/libadwaita and [Task](https://taskfile.dev). Inside it:
+
+| Task | What it does |
+|---|---|
+| `task test` | Run all workspace tests |
+| `task lint` | Clippy (warnings are errors) and the rustfmt check |
+| `task app:build` / `task app:run` | Build or run the app from the checkout (needs a display and BlueZ, so run it on a desktop host) |
+| `task probe:build`, `task ctl:build`, `task fw:build` | Build the command-line tools |
+| `task flatpak:sources` | Regenerate `flatpak/cargo-sources.json`; run it after any dependency change, or the offline Flatpak build fails |
+
+Crates in the workspace:
+
+- `prime-proto`: frames, encryption and commands;
+- `prime-ble`: the shared Bluetooth session;
+- `anker-cloud`: Anker account and firmware API;
+- `power-manager`: the app;
+- `prime-probe`, `prime-ctl`, `anker-fw`: the command-line tools.
+
+Never commit downloaded firmware or phone bug reports. `.gitignore` already excludes them.
+
+## Credits
+
+The protocol work builds on public reverse-engineering by others. [§1 of the protocol doc](docs/protocol/anker-prime.md) lists the projects. No code was copied from them.
