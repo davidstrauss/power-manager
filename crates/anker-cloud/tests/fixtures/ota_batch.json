@@ -1,0 +1,58 @@
+{
+  "code": 0,
+  "msg": "success!",
+  "data": {
+    "update_infos": [
+      {
+        "device_sn": "AQ12A2687000001A",
+        "need_update": false,
+        "upgrade_type": 0,
+        "lastPackage": {
+          "product_code": "",
+          "product_component": "",
+          "version": "",
+          "is_forced": false,
+          "md5": "",
+          "url": "",
+          "size": 0
+        },
+        "change_log": "",
+        "current_version": "v1.2.3.4",
+        "children": [
+          {
+            "needUpdate": false,
+            "device_type": "A2687_esp32",
+            "rom_version_name": "v0.2.1.0",
+            "force_upgrade": false,
+            "full_package": {
+              "file_path": "https://public-aiot-fra-prod.s3.dualstack.eu-central-1.amazonaws.com/anker-power/public/ota/2026/11/01/iot-admin/ghi/A2687_ESP32_V0.2.1.0.bin",
+              "file_size": 1048576,
+              "file_md5": "89abcdef0123456789abcdef01234567"
+            },
+            "change_log": "",
+            "sub_current_version": ""
+          },
+          {
+            "needUpdate": false,
+            "device_type": "A2687_mcu",
+            "rom_version_name": "v1.2.3.4",
+            "force_upgrade": false,
+            "full_package": {
+              "file_path": "https://public-aiot-fra-prod.s3.dualstack.eu-central-1.amazonaws.com/anker-power/public/ota/2026/10/01/iot-admin/jkl/A2687_MCU_V1.2.3.4.bin",
+              "file_size": 196608,
+              "file_md5": "00112233445566778899aabbccddeeff"
+            },
+            "change_log": "",
+            "sub_current_version": ""
+          }
+        ]
+      },
+      {
+        "device_sn": "AQ12A2687000002B",
+        "need_update": false,
+        "current_version": "",
+        "children": []
+      }
+    ]
+  }
+}

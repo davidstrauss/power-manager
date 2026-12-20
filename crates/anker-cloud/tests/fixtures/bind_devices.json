@@ -1,0 +1,41 @@
+{
+  "code": 0,
+  "msg": "success!",
+  "data": {
+    "data": [
+      {
+        "device_sn": "AQ12A2687000001A",
+        "product_code": "A2687",
+        "bt_ble_id": "A1:B2:C3:D4:E5:F6",
+        "bt_ble_mac": "A1B2C3D4E5F6",
+        "device_name": "Anker Prime Charger (160W, 3C1A)",
+        "alias_name": "Desk charger",
+        "img_url": "https://example.invalid/a2687.png",
+        "link_time": 1734650000000,
+        "wifi_online": false,
+        "wifi_name": "",
+        "relate_type": ["ble"],
+        "charge": false,
+        "bws_surplus": 0,
+        "device_sw_version": "v1.2.3.4",
+        "has_manual": false
+      },
+      {
+        "device_sn": "AQ12A2687000002B",
+        "product_code": "A2687",
+        "bt_ble_mac": "A1B2C3D4E5F7",
+        "device_name": "Anker Prime Charger (160W, 3C1A)",
+        "alias_name": "",
+        "wifi_online": 0,
+        "device_sw_version": 1.2
+      },
+      {
+        "device_sn": "AQ12A2687000003C",
+        "product_code": "A2687",
+        "device_name": "",
+        "device_sw_version": ""
+      },
+      { "product_code": "NO_SN_IGNORED" }
+    ]
+  }
+}

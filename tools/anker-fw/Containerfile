@@ -1,0 +1,22 @@
+# anker-fw: list and download the firmware Anker offers for your Prime chargers.
+# Build from the repository root (relies on the root .containerignore):
+#   podman build -t localhost/anker-fw -f tools/anker-fw/Containerfile .
+
+FROM registry.fedoraproject.org/fedora:45 AS builder
+RUN dnf install -y --setopt=install_weak_deps=False rust cargo gcc \
+    && dnf clean all
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked -p anker-fw \
+    && install -m 0755 target/release/anker-fw /anker-fw
+
+FROM registry.fedoraproject.org/fedora-minimal:45
+RUN (dnf5 install -y --setopt=install_weak_deps=False ca-certificates \
+     || microdnf install -y ca-certificates) \
+    && (dnf5 clean all || microdnf clean all || true)
+COPY --from=builder /anker-fw /usr/local/bin/anker-fw
+# Session state: /root/.local/state/anker-fw (mount a named volume there).
+# Downloads: ./firmware/<SN> relative to the working directory, i.e. /firmware/<SN>.
+WORKDIR /
+ENTRYPOINT ["/usr/local/bin/anker-fw"]
+CMD ["--help"]

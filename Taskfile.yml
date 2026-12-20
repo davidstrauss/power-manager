@@ -1,3 +1,7 @@
 version: '3'
 
 tasks:
+  fw:build:
+    desc: Build the anker-fw firmware lookup/download CLI (read-only; never flashes)
+    cmds:
+      - cargo build -p anker-fw

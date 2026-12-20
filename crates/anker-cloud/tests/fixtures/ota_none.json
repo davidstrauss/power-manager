@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "msg": "success!",
+  "data": {
+    "needUpdate": false,
+    "current_version": "v1.3.0.0",
+    "change_log": "",
+    "lastPackage": null,
+    "children": null
+  }
+}

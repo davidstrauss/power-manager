@@ -1,0 +1,28 @@
+{
+  "code": 0,
+  "msg": "success!",
+  "trace_id": "9d0bd9c0a328bcfd",
+  "data": {
+    "user_id": "8a2f6c0e5d1b4f37a9c2e8b1d0f3a6c45e7b9d21",
+    "email": "user@example.com",
+    "nick_name": "David",
+    "auth_token": "f0e1d2c3b4a5968778695a4b3c2d1e0f00112233",
+    "token_expires_at": 1767225600,
+    "avatar": "",
+    "mac_addr": "",
+    "domain": "",
+    "ab_code": "US",
+    "token_id": 1,
+    "geo_key": "00000000000000000000000000000000",
+    "privilege": 0,
+    "phone": "",
+    "phone_number": "",
+    "phone_code": "",
+    "server_secret_info": { "public_key": "04aa" },
+    "params": [],
+    "trust_list": [],
+    "fa_info": { "step": 0, "info": "" },
+    "country_code": "US",
+    "ask_user_location": false
+  }
+}

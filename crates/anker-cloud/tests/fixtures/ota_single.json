@@ -1,0 +1,52 @@
+{
+  "code": 0,
+  "msg": "success!",
+  "trace_id": "0011223344556677",
+  "data": {
+    "needUpdate": true,
+    "need_rollback": false,
+    "current_version": "v1.2.3.4",
+    "change_log": "Improves charging stability.",
+    "is_pop_up": false,
+    "threshold_ver": "",
+    "lastPackage": {
+      "product_code": "A2687",
+      "product_component": "",
+      "version": "v1.3.0.0",
+      "is_forced": false,
+      "md5": "fedcba9876543210fedcba9876543210",
+      "url": "https://public-aiot-fra-prod.s3.dualstack.eu-central-1.amazonaws.com/anker-power/public/ota/2026/11/01/iot-admin/abc/A2687_V1.3.0.0.bin",
+      "size": 262144,
+      "upgrade_scheme": 0
+    },
+    "children": [
+      {
+        "needUpdate": true,
+        "need_rollback": false,
+        "device_type": "A2687_mcu",
+        "rom_version_name": "v1.3.0.0",
+        "force_upgrade": false,
+        "sub_current_version": "v1.2.3.4",
+        "change_log": "MCU fixes.",
+        "full_package": {
+          "file_path": "https://public-aiot-fra-prod.s3.dualstack.eu-central-1.amazonaws.com/anker-power/public/ota/2026/11/01/iot-admin/def/A2687_MCU_V1.3.0.0.bin",
+          "file_size": "196608",
+          "file_md5": "0123456789abcdef0123456789abcdef"
+        }
+      },
+      {
+        "needUpdate": false,
+        "device_type": "A2687_esp32",
+        "rom_version_name": "v0.2.1.0",
+        "force_upgrade": false,
+        "sub_current_version": "v0.2.1.0",
+        "change_log": "",
+        "full_package": {
+          "file_path": "https://public-aiot-fra-prod.s3.dualstack.eu-central-1.amazonaws.com/anker-power/public/ota/2026/11/01/iot-admin/ghi/A2687_ESP32_V0.2.1.0.bin",
+          "file_size": 1048576,
+          "file_md5": "89abcdef0123456789abcdef01234567"
+        }
+      }
+    ]
+  }
+}
