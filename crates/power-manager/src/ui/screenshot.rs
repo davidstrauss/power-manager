@@ -11,7 +11,8 @@
 //!   (the charger page with the firmware update's confirmation open, after
 //!   the demo's fake check and download) or `updating` (the same, during
 //!   the fake update) or `picture` (the charger page with the demo's sample
-//!   picture chosen for the screen).
+//!   picture chosen for the screen) or `contact-card` (the same with the
+//!   contact card made from the demo's made-up details).
 //! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`,
 //!   `history`, `firmware` or `picture`: the part of the page scrolled to
 //!   the top.
@@ -42,6 +43,9 @@ enum Page {
     Updating,
     /// The charger page with a screen picture chosen.
     Picture,
+    /// The charger page with the contact card made from the demo's
+    /// made-up details.
+    ContactCard,
 }
 
 /// What to capture.
@@ -86,6 +90,7 @@ pub fn plan() -> Option<Plan> {
             Some("install") => Page::Install,
             Some("updating") => Page::Updating,
             Some("picture") => Page::Picture,
+            Some("contact-card") => Page::ContactCard,
             _ => Page::Charger,
         },
         scroll: var("SCROLL").filter(|s| s != "top"),
@@ -142,6 +147,7 @@ pub fn run(window: &Window, plan: Plan) {
             Page::Install => w.screenshot_install_step(true),
             Page::Updating => w.screenshot_install_step(false),
             Page::Picture => w.screenshot_picture_step(),
+            Page::ContactCard => w.screenshot_card_step(),
         };
         if done {
             glib::ControlFlow::Break

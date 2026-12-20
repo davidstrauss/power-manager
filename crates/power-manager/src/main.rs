@@ -3,6 +3,7 @@
 mod airplane;
 mod backend;
 mod config;
+mod contact_card;
 mod demo;
 mod history;
 mod load_test;

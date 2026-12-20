@@ -17,6 +17,7 @@
 
 use crate::airplane::{self, Matcher};
 use crate::backend::{ChargerEvent, Cmd, Event, EventTx};
+use crate::contact_card::ContactCard;
 use crate::load_test::{self, PortScore, Run, Step};
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{AccountSummary, AppState};
@@ -97,6 +98,18 @@ fn split_args(args: Vec<String>) -> (Vec<String>, Option<Scenario>) {
 /// The demo's scenario, or `None` outside demo mode.
 pub fn scenario() -> Option<Scenario> {
     SCENARIO.get().copied().flatten()
+}
+
+/// The contact card's made-up details: demo mode never suggests the
+/// user's own (every field is already filled, and the window asks for no
+/// suggestions in demo mode).
+pub fn demo_contact_card() -> ContactCard {
+    ContactCard {
+        name: Some("Alex Example".into()),
+        email: Some("alex@example.com".into()),
+        phone: "+1 555 0100".into(),
+        ..ContactCard::default()
+    }
 }
 
 pub const NAME: &str = "Prime Charger (160W)";
@@ -488,7 +501,10 @@ struct Demo {
 
 impl Demo {
     fn new(scenario: Scenario, ev: EventTx) -> Self {
-        let mut state = AppState::default();
+        let mut state = AppState {
+            contact_card: demo_contact_card(),
+            ..AppState::default()
+        };
         let mut wifi = None;
         if scenario == Scenario::Travel {
             state.travel.enabled = true;
@@ -700,6 +716,10 @@ impl Demo {
             Cmd::ForgetThisComputer { .. } => {}
             Cmd::SetShowHistory(on) => {
                 self.state.prefs.show_history = on;
+                self.state_changed();
+            }
+            Cmd::SetContactCard(card) => {
+                self.state.contact_card = card;
                 self.state_changed();
             }
             Cmd::SetTravel { enabled, limits } => {

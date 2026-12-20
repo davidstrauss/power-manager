@@ -3,6 +3,7 @@
 //! touches GTK.
 
 use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
+use crate::contact_card::ContactCard;
 use crate::load_test::{self, Load, PortScore, Run, RunView, Step};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
@@ -202,6 +203,8 @@ pub enum Cmd {
     Write(Write),
     SetDetectThisComputer(bool),
     SetShowHistory(bool),
+    /// The Screen Picture group's contact card, as the user left it.
+    SetContactCard(ContactCard),
     /// Travel mode's switch and amounts.
     SetTravel {
         enabled: bool,
@@ -815,6 +818,12 @@ impl Backend {
             Cmd::SetShowHistory(on) => {
                 self.state.prefs.show_history = on;
                 self.save_state();
+            }
+            Cmd::SetContactCard(card) => {
+                if self.state.contact_card != card {
+                    self.state.contact_card = card;
+                    self.save_state();
+                }
             }
             Cmd::SetTravel { enabled, limits } => {
                 let t = &mut self.state.travel;

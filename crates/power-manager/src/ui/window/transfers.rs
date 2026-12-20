@@ -7,6 +7,7 @@
 
 use super::Window;
 use crate::backend::Cmd;
+use crate::contact_card::{self, render, ContactCard, Ec};
 use crate::update::{self, FirmwareEvent, Offer, Op, OpEvent, Readiness};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -59,7 +60,21 @@ struct Converted {
     jpeg: Vec<u8>,
     /// The JPEG decoded again, as the charger will show it.
     preview: gdk::Texture,
+    /// For a contact card, its QR code.
+    qr: Option<QrInfo>,
 }
+
+/// A contact card's QR code, for the preview's caption.
+#[derive(Clone, Copy, Debug)]
+struct QrInfo {
+    version: i16,
+    ec: Ec,
+    module: u32,
+    left_out: usize,
+}
+
+/// How long typing rests before the contact card is saved and redrawn.
+const CARD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl PictureUi {
     fn ready(&self) -> Option<&Converted> {
@@ -600,7 +615,221 @@ impl Window {
                 w.send(Cmd::CancelTransfer);
             }
         });
+        let w = self.downgrade();
+        imp.picture_source_card.connect_toggled(move |b| {
+            if let Some(w) = w.upgrade() {
+                w.source_changed(b.is_active());
+            }
+        });
+        self.connect_card_entry(&imp.contact_heading_row, |c, t| c.heading = t);
+        self.connect_card_entry(&imp.contact_name_row, |c, t| c.name = Some(t));
+        self.connect_card_entry(&imp.contact_email_row, |c, t| c.email = Some(t));
+        self.connect_card_entry(&imp.contact_phone_row, |c, t| c.phone = t);
+        self.connect_card_check(&imp.contact_name_shown, |c, on| c.show_name = on);
+        self.connect_card_check(&imp.contact_email_shown, |c, on| c.show_email = on);
+        self.connect_card_check(&imp.contact_phone_shown, |c, on| c.show_phone = on);
         self.update_picture();
+    }
+
+    fn connect_card_entry(&self, row: &adw::EntryRow, set: fn(&mut ContactCard, String)) {
+        let w = self.downgrade();
+        row.connect_changed(move |r| {
+            let Some(w) = w.upgrade() else { return };
+            if !w.imp().card_filling.get() {
+                set(&mut w.imp().card.borrow_mut(), r.text().to_string());
+                w.card_edited();
+            }
+        });
+    }
+
+    fn connect_card_check(&self, check: &gtk::CheckButton, set: fn(&mut ContactCard, bool)) {
+        let w = self.downgrade();
+        check.connect_toggled(move |c| {
+            let Some(w) = w.upgrade() else { return };
+            if !w.imp().card_filling.get() {
+                set(&mut w.imp().card.borrow_mut(), c.is_active());
+                w.card_edited();
+            }
+        });
+    }
+
+    /// The Screen Picture group makes a contact card.
+    fn is_card(&self) -> bool {
+        self.imp().picture_source_card.is_active()
+    }
+
+    /// Put the saved contact card in the rows, with suggestions in the
+    /// fields the user has never had (never in demo mode).
+    pub(super) fn load_contact_card(&self, card: ContactCard) {
+        let imp = self.imp();
+        let suggested = if crate::demo::scenario().is_none() {
+            let real = glib::real_name().to_string_lossy().into_owned();
+            let home = glib::home_dir();
+            // Inside the Flatpak XDG_CONFIG_HOME is the app's own folder;
+            // the host's Git settings are under the home folder.
+            let xdg = (!std::path::Path::new("/.flatpak-info").exists())
+                .then(|| std::env::var_os("XDG_CONFIG_HOME"))
+                .flatten()
+                .filter(|x| !x.is_empty())
+                .map(std::path::PathBuf::from);
+            let git =
+                contact_card::read_git_user(&contact_card::git_config_paths(&home, xdg.as_deref()));
+            contact_card::suggestions(&card, Some(&real), &git)
+        } else {
+            contact_card::GitUser::default()
+        };
+        imp.card_filling.set(true);
+        imp.contact_heading_row.set_text(&card.heading);
+        imp.contact_name_row.set_text(
+            card.name
+                .as_deref()
+                .or(suggested.name.as_deref())
+                .unwrap_or_default(),
+        );
+        imp.contact_email_row.set_text(
+            card.email
+                .as_deref()
+                .or(suggested.email.as_deref())
+                .unwrap_or_default(),
+        );
+        imp.contact_phone_row.set_text(&card.phone);
+        imp.contact_name_shown.set_active(card.show_name);
+        imp.contact_email_shown.set_active(card.show_email);
+        imp.contact_phone_shown.set_active(card.show_phone);
+        if card.selected {
+            imp.picture_source_card.set_active(true);
+        }
+        imp.card_filling.set(false);
+        imp.card.replace(card);
+        imp.card_loaded.set(true);
+        self.convert_picture();
+        self.update_picture();
+    }
+
+    /// The source changed: save it, and show what the new one makes.
+    fn source_changed(&self, card: bool) {
+        let imp = self.imp();
+        if imp.card_filling.get() {
+            return;
+        }
+        imp.card.borrow_mut().selected = card;
+        self.save_contact_card();
+        {
+            let mut pic = imp.pic.borrow_mut();
+            // Drop a conversion still running for the other source.
+            pic.generation += 1;
+            pic.busy = false;
+            pic.converted = None;
+            pic.result = None;
+        }
+        self.convert_picture();
+        self.update_picture();
+    }
+
+    fn save_contact_card(&self) {
+        let card = self.imp().card.borrow().clone();
+        self.send(Cmd::SetContactCard(card));
+    }
+
+    /// A field changed: save and redraw once typing rests.
+    fn card_edited(&self) {
+        let imp = self.imp();
+        imp.pic.borrow_mut().result = None;
+        if let Some(id) = imp.card_debounce.take() {
+            id.remove();
+        }
+        let w = self.downgrade();
+        let id = glib::timeout_add_local_once(CARD_DEBOUNCE, move || {
+            if let Some(w) = w.upgrade() {
+                w.imp().card_debounce.take();
+                w.save_contact_card();
+                w.convert_picture();
+            }
+        });
+        imp.card_debounce.replace(Some(id));
+        self.update_picture();
+    }
+
+    /// The card as the rows show it, suggestions included.
+    fn card_for_drawing(&self) -> ContactCard {
+        let imp = self.imp();
+        ContactCard {
+            selected: true,
+            heading: imp.contact_heading_row.text().into(),
+            name: Some(imp.contact_name_row.text().into()),
+            email: Some(imp.contact_email_row.text().into()),
+            phone: imp.contact_phone_row.text().into(),
+            show_name: imp.contact_name_shown.is_active(),
+            show_email: imp.contact_email_shown.is_active(),
+            show_phone: imp.contact_phone_shown.is_active(),
+        }
+    }
+
+    /// Draw the contact card and convert it as an upload would, off the
+    /// main thread: at a high JPEG quality, so the QR code stays sharp.
+    fn convert_card(&self) {
+        let imp = self.imp();
+        let card = self.card_for_drawing();
+        let generation = {
+            let mut pic = imp.pic.borrow_mut();
+            pic.generation += 1;
+            pic.busy = true;
+            pic.generation
+        };
+        self.update_picture();
+        let w = self.downgrade();
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                let d = render::draw(&card)?;
+                let qr = QrInfo {
+                    version: d.version,
+                    ec: d.ec,
+                    module: d.module,
+                    left_out: d.left_out,
+                };
+                let (jpeg, _) = picture::encode_rgb(d.rgb, &picture::SHARP_QUALITIES)
+                    .map_err(|e| format!("The card cannot be used: {e}"))?;
+                let png = picture::preview_png(&jpeg)?;
+                Ok::<_, String>((jpeg.jpeg().to_vec(), png, qr))
+            })
+            .await
+            .unwrap_or_else(|_| Err("Drawing the card stopped unexpectedly.".into()));
+            let Some(w) = w.upgrade() else { return };
+            let r = r.and_then(|(jpeg, png, qr)| {
+                let preview = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))
+                    .map_err(|e| format!("Could not show the preview: {e}"))?;
+                Ok(Converted {
+                    jpeg,
+                    preview,
+                    qr: Some(qr),
+                })
+            });
+            let spoken = {
+                let mut pic = w.imp().pic.borrow_mut();
+                if pic.generation != generation {
+                    return;
+                }
+                pic.busy = false;
+                // Speak only a new problem: the preview redraws as the user
+                // types, and saying so each time would talk over them.
+                let was = pic
+                    .converted
+                    .as_ref()
+                    .and_then(|c| c.as_ref().err())
+                    .cloned();
+                let spoken = r
+                    .as_ref()
+                    .err()
+                    .filter(|e| Some(*e) != was.as_ref())
+                    .cloned();
+                pic.converted = Some(r);
+                spoken
+            };
+            if let Some(s) = spoken {
+                super::super::announce(&w, &s, gtk::AccessibleAnnouncementPriority::Medium);
+            }
+            w.update_picture();
+        });
     }
 
     fn fit(&self) -> Fit {
@@ -711,6 +940,10 @@ impl Window {
     /// Convert the chosen picture with the chosen fit, off the main thread:
     /// the JPEG that will be sent, and the preview decoded from it.
     fn convert_picture(&self) {
+        if self.is_card() {
+            self.convert_card();
+            return;
+        }
         let imp = self.imp();
         let fit = self.fit();
         let (bytes, generation) = {
@@ -736,7 +969,11 @@ impl Window {
             let r = r.and_then(|(jpeg, png)| {
                 let preview = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))
                     .map_err(|e| format!("Could not show the preview: {e}"))?;
-                Ok(Converted { jpeg, preview })
+                Ok(Converted {
+                    jpeg,
+                    preview,
+                    qr: None,
+                })
             });
             let r = r.map_err(|e| format!("This picture cannot be used: {e}"));
             let spoken = {
@@ -762,7 +999,7 @@ impl Window {
 
     fn upload_picture(&self) {
         let imp = self.imp();
-        if imp.op.get().is_some() {
+        if imp.op.get().is_some() || imp.card_debounce.borrow().is_some() {
             return;
         }
         let Some(jpeg) = imp.pic.borrow().ready().map(|c| c.jpeg.clone()) else {
@@ -779,12 +1016,30 @@ impl Window {
         let op = imp.op.get();
         let live = imp.conn.borrow().as_ref().is_some_and(|c| c.is_live());
 
+        let card = self.is_card();
         let mut description = update::PICTURE_NOTE.to_string();
+        if card {
+            description = format!("{description} {}", update::CONTACT_CARD_NOTE);
+        }
         if op == Some(Op::Picture) {
             description = format!("{description} {}", update::PICTURE_CANCEL_EXPLAINED);
         }
         imp.picture_group.set_description(Some(&description));
 
+        imp.picture_source_file.set_sensitive(op.is_none());
+        imp.picture_source_card.set_sensitive(op.is_none());
+        imp.picture_file_row.set_visible(!card);
+        imp.picture_fit_row.set_visible(!card);
+        for row in [
+            &*imp.contact_heading_row,
+            &*imp.contact_name_row,
+            &*imp.contact_email_row,
+            &*imp.contact_phone_row,
+        ] {
+            row.set_visible(card);
+            row.set_sensitive(op.is_none());
+        }
+        imp.picture_test_note.set_visible(card);
         imp.picture_file_row
             .set_subtitle(pic.name.as_deref().unwrap_or("None chosen"));
         imp.picture_choose_button
@@ -796,16 +1051,36 @@ impl Window {
         imp.picture_preview_row.set_visible(ready.is_some());
         if let Some(c) = ready {
             imp.picture_preview.set_paintable(Some(&c.preview));
-            imp.picture_preview_caption.set_label(&format!(
+            let mut caption = format!(
                 "As the charger will show it · {} JPEG",
                 update::size_text(c.jpeg.len() as u64)
-            ));
+            );
+            if let Some(q) = c.qr {
+                caption.push_str(&format!(
+                    " · QR code version {}-{}, {} px per module",
+                    q.version,
+                    q.ec.letter(),
+                    q.module
+                ));
+                if q.left_out > 0 {
+                    caption.push_str(" · Some text is left out to keep the code large enough");
+                }
+            }
+            imp.picture_preview_caption.set_label(&caption);
+            imp.picture_preview
+                .update_property(&[gtk::accessible::Property::Label(if card {
+                    "Preview of the contact card as the charger will show it"
+                } else {
+                    "Preview of the picture as the charger will show it"
+                })]);
         }
 
         let (title, subtitle) = match (&pic.result, &pic.converted) {
             (Some((true, m)), _) => ("Picture Uploaded", m.clone()),
             (Some((false, m)), _) => ("Picture Not Uploaded", m.clone()),
-            _ if pic.busy => ("Charger Screen", "Preparing the picture…".into()),
+            // The card redraws as the user types: keep the last state.
+            _ if pic.busy && !card => ("Charger Screen", "Preparing the picture…".into()),
+            (None, None) if card => ("Charger Screen", "Preparing the card…".into()),
             (None, Some(Err(e))) => ("Charger Screen", e.clone()),
             (None, Some(Ok(_))) if !live => (
                 "Charger Screen",
@@ -819,8 +1094,10 @@ impl Window {
         };
         imp.picture_upload_row.set_title(title);
         imp.picture_upload_row.set_subtitle(&subtitle);
+        // Not while the card waits to be redrawn: the preview is stale.
+        let pending = card && imp.card_debounce.borrow().is_some();
         imp.picture_upload_button
-            .set_sensitive(live && op.is_none() && !pic.busy && ready.is_some());
+            .set_sensitive(live && op.is_none() && !pic.busy && !pending && ready.is_some());
         imp.picture_progress_row
             .set_visible(op == Some(Op::Picture));
     }
@@ -846,6 +1123,23 @@ impl Window {
             );
         }
         ready
+    }
+
+    /// For screenshots: switch to the contact card (the demo's made-up
+    /// details) once the charger is live. True once its preview is shown.
+    pub(in crate::ui) fn screenshot_card_step(&self) -> bool {
+        if !self.open_demo_charger() {
+            return false;
+        }
+        let imp = self.imp();
+        if !imp.conn.borrow().as_ref().is_some_and(|c| c.is_live()) || !imp.card_loaded.get() {
+            return false;
+        }
+        if !self.is_card() {
+            imp.picture_source_card.set_active(true);
+        }
+        let pic = imp.pic.borrow();
+        !pic.busy && pic.ready().is_some_and(|c| c.qr.is_some())
     }
 }
 

@@ -183,6 +183,11 @@ tested on a real charger yet. It follows public descriptions of the upload. The 
 into one of the charger's four picture slots, replacing the oldest; it does not touch the \
 firmware or the charging settings. Close the Anker app on your phone first.";
 
+/// Added to the Screen Picture group's description for a contact card.
+pub const CONTACT_CARD_NOTE: &str = "The QR code holds every detail filled in, shown as text or \
+not; scanning it offers to add you as a contact. Empty fields start with your name from this \
+computer and your email from your Git settings. The details are kept on this computer only.";
+
 /// What Cancel does during the upload.
 pub const PICTURE_CANCEL_EXPLAINED: &str = "Cancel stops sending at once; the charger keeps \
 the picture it shows.";

@@ -278,6 +278,26 @@ mod imp {
         #[template_child]
         pub picture_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
+        pub picture_source_file: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub picture_source_card: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub contact_heading_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub contact_name_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub contact_name_shown: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub contact_email_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub contact_email_shown: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub contact_phone_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub contact_phone_shown: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub picture_test_note: TemplateChild<gtk::Label>,
+        #[template_child]
         pub picture_file_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub picture_choose_button: TemplateChild<gtk::Button>,
@@ -310,6 +330,16 @@ mod imp {
         pub fw: RefCell<transfers::FirmwareUi>,
         /// The screen picture chosen, its conversion and the last upload.
         pub pic: RefCell<transfers::PictureUi>,
+        /// The contact card as saved: a field the user never changed stays
+        /// `None`, so it is suggested afresh next time.
+        pub card: RefCell<crate::contact_card::ContactCard>,
+        /// The saved card has been put in the rows (once; after that the
+        /// rows are the truth).
+        pub card_loaded: Cell<bool>,
+        /// Filling the rows from code, not from the user.
+        pub card_filling: Cell<bool>,
+        /// Saving and redrawing the card once typing rests.
+        pub card_debounce: RefCell<Option<glib::SourceId>>,
         /// The firmware update or picture upload under way, if any.
         pub op: Cell<Option<Op>>,
         /// Its stage and the quarter last announced.
@@ -1559,6 +1589,9 @@ impl Window {
         imp.airplane_networks_pref_row.set_subtitle(&summary);
         if let Some(d) = imp.airplane_dialog.borrow().as_ref() {
             d.update(&s.airplane);
+        }
+        if !imp.card_loaded.get() {
+            self.load_contact_card(s.contact_card.clone());
         }
         imp.state.replace(s);
         self.update_travel();

@@ -28,6 +28,12 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 # The Background portal, to keep watching for airplane Wi-Fi with the window
 # closed (already in the tree through oo7's secret portal).
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "background"] }
+# The contact card's QR code, and its text drawn with Pango on a Cairo
+# surface (pangocairo is gtk-rs, on libraries GTK already brings).
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+pangocairo = "0.22"
 
 [dev-dependencies]
+# Decodes the rendered contact card in a test, to show its QR code scans.
+rqrr = { version = "0.11", default-features = false }
 tempfile = "3"

@@ -3,11 +3,12 @@
 //! * Secret Service (via `oo7`, which uses the secret portal inside Flatpak):
 //!   the Anker session (token + account ID, never the password) and the guest ID.
 //! * `$XDG_CONFIG_HOME/power-manager/state.json`: non-secret state, i.e.
-//!   guest mode on/off, chargers paired in guest mode, preferences and the
-//!   "this computer" port cache.
+//!   guest mode on/off, chargers paired in guest mode, preferences, the
+//!   "this computer" port cache and the contact card's details.
 
 use crate::airplane::UserLists;
 use crate::config::{APP_ID, CONFIG_DIR_NAME};
+use crate::contact_card::ContactCard;
 use crate::model::{IdentityKind, PairedCharger};
 use crate::travel::{SavedProfile, TravelConfig, TravelLimits};
 use anker_cloud::{ClientInfo, Credentials, Region};
@@ -272,6 +273,8 @@ pub struct AppState {
     /// When travel mode was last offered for each airplane network (by
     /// normalized name, in days since 1970).
     pub airplane_offers: BTreeMap<String, u32>,
+    /// The Screen Picture group's contact card.
+    pub contact_card: ContactCard,
 }
 
 impl AppState {
@@ -569,6 +572,41 @@ mod tests {
         });
         save_state(d.path(), &s).unwrap();
         assert_eq!(load_state(d.path()), s);
+    }
+
+    #[test]
+    fn contact_card_survives_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        // Older files have no card: a fresh one, with every field open to
+        // suggestions.
+        fs::write(d.path().join("state.json"), br#"{"guest_enabled": true}"#).unwrap();
+        let mut s = load_state(d.path());
+        assert_eq!(s.contact_card, ContactCard::default());
+        assert_eq!(s.contact_card.heading, "If Found, Please Contact");
+        assert_eq!(s.contact_card.name, None);
+        s.contact_card = ContactCard {
+            selected: true,
+            heading: String::new(),
+            name: Some("Alex Example".into()),
+            // Emptied by the user: stays empty, not suggested again.
+            email: Some(String::new()),
+            phone: "+1 555 0100".into(),
+            show_name: true,
+            show_email: false,
+            show_phone: false,
+        };
+        save_state(d.path(), &s).unwrap();
+        assert_eq!(load_state(d.path()), s);
+        // A card saved with fewer fields keeps the defaults of the rest.
+        fs::write(
+            d.path().join("state.json"),
+            br#"{"contact_card": {"name": "Alex", "show_phone": false}}"#,
+        )
+        .unwrap();
+        let c = load_state(d.path()).contact_card;
+        assert_eq!(c.name.as_deref(), Some("Alex"));
+        assert!(!c.show_phone && c.show_email && !c.selected);
+        assert_eq!(c.heading, "If Found, Please Contact");
     }
 
     #[test]

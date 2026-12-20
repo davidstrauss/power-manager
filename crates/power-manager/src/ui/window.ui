@@ -654,6 +654,106 @@
                                   <object class="AdwPreferencesGroup" id="picture_group">
                                     <property name="title">Screen Picture</property>
                                     <child>
+                                      <object class="AdwActionRow" id="picture_source_row">
+                                        <property name="title">Source</property>
+                                        <property name="activatable">False</property>
+                                        <child type="suffix">
+                                          <object class="GtkBox">
+                                            <property name="valign">center</property>
+                                            <property name="accessible-role">group</property>
+                                            <accessibility>
+                                              <property name="label">Screen picture source</property>
+                                            </accessibility>
+                                            <style>
+                                              <class name="linked"/>
+                                            </style>
+                                            <child>
+                                              <object class="GtkToggleButton" id="picture_source_file">
+                                                <property name="label">P_icture File</property>
+                                                <property name="use-underline">True</property>
+                                                <property name="active">True</property>
+                                                <accessibility>
+                                                  <property name="label">Picture file: show a picture chosen from a file</property>
+                                                </accessibility>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkToggleButton" id="picture_source_card">
+                                                <property name="label">Contact Ca_rd</property>
+                                                <property name="use-underline">True</property>
+                                                <property name="group">picture_source_file</property>
+                                                <accessibility>
+                                                  <property name="label">Contact card: show your contact details and a QR code</property>
+                                                </accessibility>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwEntryRow" id="contact_heading_row">
+                                        <property name="title">Headin_g</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="visible">False</property>
+                                        <accessibility>
+                                          <property name="label">Heading above the name, optional</property>
+                                        </accessibility>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwEntryRow" id="contact_name_row">
+                                        <property name="title">Nam_e</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="visible">False</property>
+                                        <property name="input-hints">no-spellcheck|uppercase-words</property>
+                                        <property name="input-purpose">name</property>
+                                        <child type="suffix">
+                                          <object class="GtkCheckButton" id="contact_name_shown">
+                                            <property name="label">Show as Text</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Show the name as text</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwEntryRow" id="contact_email_row">
+                                        <property name="title">Email</property>
+                                        <property name="visible">False</property>
+                                        <property name="input-hints">no-spellcheck</property>
+                                        <property name="input-purpose">email</property>
+                                        <child type="suffix">
+                                          <object class="GtkCheckButton" id="contact_email_shown">
+                                            <property name="label">Show as Text</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Show the email address as text</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwEntryRow" id="contact_phone_row">
+                                        <property name="title">Phone</property>
+                                        <property name="visible">False</property>
+                                        <property name="input-hints">no-spellcheck</property>
+                                        <property name="input-purpose">phone</property>
+                                        <child type="suffix">
+                                          <object class="GtkCheckButton" id="contact_phone_shown">
+                                            <property name="label">Show as Text</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Show the phone number as text</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
                                       <object class="AdwActionRow" id="picture_file_row">
                                         <property name="title">Picture</property>
                                         <property name="subtitle">None chosen</property>
@@ -724,6 +824,14 @@
                                                   <class name="dim-label"/>
                                                   <class name="caption"/>
                                                 </style>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkLabel" id="picture_test_note">
+                                                <property name="label">Test it: scan the preview with your phone's camera before uploading.</property>
+                                                <property name="wrap">True</property>
+                                                <property name="justify">center</property>
+                                                <property name="visible">False</property>
                                               </object>
                                             </child>
                                           </object>
