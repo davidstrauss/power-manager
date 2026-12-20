@@ -83,7 +83,7 @@ impl AirplaneDialog {
         for e in airplane::builtin() {
             let row = adw::SwitchRow::builder()
                 .title(e.name.as_str())
-                .subtitle(format!("{} · {}", e.airline, airplane::behaviour(e.auto)))
+                .subtitle(format!("{} · {}", e.airline, airplane::behavior(e.auto)))
                 .subtitle_lines(0)
                 .use_markup(false)
                 .active(lists.builtin_enabled(&e.name))
@@ -184,7 +184,7 @@ impl AirplaneDialog {
     fn user_row(&self, e: &UserEntry) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .title(e.name.as_str())
-            .subtitle(airplane::behaviour(e.auto))
+            .subtitle(airplane::behavior(e.auto))
             .use_markup(false)
             .activatable(true)
             .build();

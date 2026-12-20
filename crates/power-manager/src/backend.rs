@@ -485,7 +485,7 @@ struct OpLink {
     addr: prime_ble::Address,
     user_id: String,
     /// Becomes true when the user cancels.
-    cancelled: watch::Receiver<bool>,
+    canceled: watch::Receiver<bool>,
 }
 
 /// Sends a charger page event for one session.
@@ -1022,7 +1022,7 @@ impl Backend {
                 &link.user_id,
                 &dir,
                 typed_serial.trim(),
-                link.cancelled,
+                link.canceled,
                 &send,
             )
             .await
@@ -1036,7 +1036,7 @@ impl Backend {
     async fn upload_picture(&mut self, session: u64, jpeg: Vec<u8>) {
         self.start_op(Op::Picture, session, move |link, send| async move {
             let send = |e| send(e);
-            send_picture(link.addr, &link.user_id, jpeg, link.cancelled, &send).await
+            send_picture(link.addr, &link.user_id, jpeg, link.canceled, &send).await
         })
         .await;
     }
@@ -1071,12 +1071,12 @@ impl Backend {
             return;
         };
         self.stop_session().await;
-        let (cancel, cancelled) = watch::channel(false);
+        let (cancel, canceled) = watch::channel(false);
         let own = self.own.clone();
         let link = OpLink {
             addr,
             user_id,
-            cancelled,
+            canceled,
         };
         let task = tokio::spawn(async move {
             let (ok, message) = match work(link, send.clone()).await {
@@ -1414,13 +1414,13 @@ async fn flash(
     user_id: &str,
     dir: &Path,
     typed_serial: &str,
-    cancelled: watch::Receiver<bool>,
+    canceled: watch::Receiver<bool>,
     send: &(impl Fn(ChargerEvent) + Send + Sync),
 ) -> Result<String, String> {
     let progress =
         |title: &str, fraction, left| op_progress(send, Op::Firmware, title, fraction, left);
     let cancel = || {
-        let mut c = cancelled.clone();
+        let mut c = canceled.clone();
         async move {
             let _ = c.wait_for(|c| *c).await;
         }
@@ -1529,7 +1529,7 @@ async fn flash(
     }
     let mut after = None;
     for attempt in 1..=RECONNECTS {
-        if stopped(&cancelled) {
+        if stopped(&canceled) {
             break;
         }
         progress(
@@ -1591,7 +1591,7 @@ async fn send_picture(
     addr: prime_ble::Address,
     user_id: &str,
     jpeg: Vec<u8>,
-    cancelled: watch::Receiver<bool>,
+    canceled: watch::Receiver<bool>,
     send: &(impl Fn(ChargerEvent) + Send + Sync),
 ) -> Result<String, String> {
     let progress =
@@ -1637,9 +1637,9 @@ async fn send_picture(
         {}
         progress("Sending the picture", Some(0.0), Some(planned));
         let start = Instant::now();
-        let mut cancelled = cancelled.clone();
+        let mut canceled = canceled.clone();
         let cancel = async move {
-            let _ = cancelled.wait_for(|c| *c).await;
+            let _ = canceled.wait_for(|c| *c).await;
         };
         let outcome = drive::drive(&mut s, &mut u, cancel, |e, _| {
             if let screensaver::Event::Acked { next, total } = e {

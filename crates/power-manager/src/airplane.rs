@@ -194,7 +194,7 @@ impl UserLists {
 
 /// One line about what a network does, for the editor's rows. It names
 /// both situations, connected and only in range, because they differ.
-pub fn behaviour(auto: bool) -> &'static str {
+pub fn behavior(auto: bool) -> &'static str {
     if auto {
         "Connected: turns travel mode on · In range: offers it"
     } else {
@@ -602,13 +602,10 @@ mod tests {
         u.remove("SKY-NET");
         assert_eq!(u.entries.len(), 1);
         assert_eq!(
-            behaviour(true),
+            behavior(true),
             "Connected: turns travel mode on · In range: offers it"
         );
-        assert_eq!(
-            behaviour(false),
-            "Connected or in range: offers travel mode"
-        );
+        assert_eq!(behavior(false), "Connected or in range: offers travel mode");
     }
 
     #[test]

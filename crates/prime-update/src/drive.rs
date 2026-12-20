@@ -118,7 +118,7 @@ pub async fn drive<M: Machine>(
 ) -> Result<M::Outcome, Broken> {
     let start = Instant::now();
     tokio::pin!(cancel);
-    let mut cancelled = false;
+    let mut canceled = false;
     let flush = |m: &mut M, on_event: &mut dyn FnMut(&M::Event, &M)| {
         for e in m.take_events() {
             on_event(&e, m);
@@ -158,8 +158,8 @@ pub async fn drive<M: Machine>(
                         Ok(None) => {}
                         Err(e) => return Err(broken(m, e, false)),
                     },
-                    _ = &mut cancel, if !cancelled => {
-                        cancelled = true;
+                    _ = &mut cancel, if !canceled => {
+                        canceled = true;
                         m.abort();
                     }
                 }

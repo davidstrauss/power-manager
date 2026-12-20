@@ -159,7 +159,7 @@ pub enum Miss {
     /// Two ports changed with the load.
     Several(usize, usize),
     /// The user canceled the test.
-    Cancelled,
+    Canceled,
     /// The battery is too low for an automatic test.
     LowBattery,
     /// Not tested yet (the rate limit, or the window is hidden).
@@ -251,7 +251,7 @@ pub struct Detector {
     /// A test is due but was held back.
     pending: bool,
     /// The user canceled a test: no automatic one until they ask.
-    cancelled: bool,
+    canceled: bool,
 }
 
 fn active_ports(status: &Status) -> [bool; PORT_COUNT] {
@@ -273,7 +273,7 @@ impl Detector {
             switching: false,
             retried: false,
             pending: false,
-            cancelled: false,
+            canceled: false,
         }
     }
 
@@ -332,7 +332,7 @@ impl Detector {
         // Look again from scratch on the next status.
         self.last_active = None;
         if on {
-            self.cancelled = false;
+            self.canceled = false;
             Action::Nothing
         } else {
             self.show(Placement::Off)
@@ -389,8 +389,8 @@ impl Detector {
         if !self.enabled {
             return self.show(Placement::Off);
         }
-        if self.cancelled {
-            return self.show(Placement::NotDetected(Miss::Cancelled));
+        if self.canceled {
+            return self.show(Placement::NotDetected(Miss::Canceled));
         }
         if !power.test_allowed() {
             return self.show(Placement::NotDetected(Miss::LowBattery));
@@ -421,7 +421,7 @@ impl Detector {
             self.cached = None;
             return self.show(Placement::OnBattery);
         }
-        self.cancelled = false;
+        self.canceled = false;
         self.start_best(status, power, now)
     }
 
@@ -433,7 +433,7 @@ impl Detector {
         }
         match plan {
             Plan::Auto(order) | Plan::Ask(order) => {
-                self.cancelled = false;
+                self.canceled = false;
                 self.start_switch(order, false, now)
             }
             Plan::Refused(Refusal::NotOnExternal) => {
@@ -524,8 +524,8 @@ impl Detector {
             SwitchStage::Done(SwitchOutcome::Stopped(r)) => Miss::SwitchStopped(r),
             SwitchStage::StuckOff(p) => Miss::StuckOff(p),
             _ => {
-                self.cancelled = true;
-                Miss::Cancelled
+                self.canceled = true;
+                Miss::Canceled
             }
         };
         self.cached = None;
@@ -542,8 +542,8 @@ impl Detector {
             return Action::Nothing;
         }
         self.testing = false;
-        self.cancelled = true;
-        self.show(Placement::NotDetected(Miss::Cancelled))
+        self.canceled = true;
+        self.show(Placement::NotDetected(Miss::Canceled))
     }
 }
 
@@ -618,7 +618,7 @@ pub fn miss_text(m: &Miss) -> String {
             PORT_NAMES[a.min(b)],
             PORT_NAMES[a.max(b)]
         ),
-        Miss::Cancelled => "The check was canceled.".into(),
+        Miss::Canceled => "The check was canceled.".into(),
         Miss::LowBattery => {
             format!("The battery is below {LOW_BATTERY}%, so the check waits.")
         }
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
         assert_eq!(
             d.on_cancel(),
-            Action::Show(Placement::NotDetected(Miss::Cancelled))
+            Action::Show(Placement::NotDetected(Miss::Canceled))
         );
         assert_eq!(d.on_cancel(), Action::Nothing);
         // No automatic test after a cancel, even past the interval ...
@@ -1200,7 +1200,7 @@ mod tests {
         let mut r = Run::new(order, true, t0);
         r.cancel(t0);
         let a = d.on_switch_result(&r.view(t0), &c1, &plugged(), 0);
-        assert_eq!(a, Action::Show(Placement::NotDetected(Miss::Cancelled)));
+        assert_eq!(a, Action::Show(Placement::NotDetected(Miss::Canceled)));
         // No automatic test after it until the user asks.
         let later = t0 + MIN_TEST_INTERVAL * 2;
         d.set_visible(false);

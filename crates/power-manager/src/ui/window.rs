@@ -1295,7 +1295,7 @@ impl Window {
             });
             imp.test_collapse.replace(Some(id));
         }
-        if v.stage == Stage::Cancelled && ended {
+        if v.stage == Stage::Canceled && ended {
             imp.test_status_row.grab_focus();
         }
     }

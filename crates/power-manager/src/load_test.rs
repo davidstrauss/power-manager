@@ -356,7 +356,7 @@ pub enum Stage {
     /// The steps are running.
     Running,
     Done(Outcome),
-    Cancelled,
+    Canceled,
 }
 
 /// What the session must do next.
@@ -480,7 +480,7 @@ impl Run {
                 }
                 None
             }
-            Stage::Done(_) | Stage::Cancelled => None,
+            Stage::Done(_) | Stage::Canceled => None,
         }
     }
 
@@ -497,7 +497,7 @@ impl Run {
         }
         let secs = self.secs(now);
         self.end_load(secs);
-        self.stage = Stage::Cancelled;
+        self.stage = Stage::Canceled;
         true
     }
 }
@@ -605,7 +605,7 @@ impl RunView {
                 (n, true) => format!("{lead}: processor busy, step {n} of {STEPS}. {tail}"),
                 (n, false) => format!("{lead}: resting after step {n} of {STEPS}. {tail}"),
             },
-            Stage::Done(_) | Stage::Cancelled => String::new(),
+            Stage::Done(_) | Stage::Canceled => String::new(),
         }
     }
 
@@ -624,7 +624,7 @@ impl RunView {
                 self.scores[p].percent()
             ),
             Stage::Done(_) => "Not detected".into(),
-            Stage::Cancelled => "Canceled: not detected".into(),
+            Stage::Canceled => "Canceled: not detected".into(),
         }
     }
 
@@ -661,7 +661,7 @@ impl RunView {
             Stage::Done(Outcome::NoMatch(_)) => {
                 format!("No port changed with the load. {WHY_IT_MAY_FAIL}")
             }
-            Stage::Cancelled => "The processor load stopped at once. No port is labelled.".into(),
+            Stage::Canceled => "The processor load stopped at once. No port is labeled.".into(),
         }
     }
 
@@ -707,7 +707,7 @@ impl RunView {
                  of the charger page."
             ),
             Stage::Running => String::new(),
-            Stage::Done(_) | Stage::Cancelled => {
+            Stage::Done(_) | Stage::Canceled => {
                 format!("{}. {}", self.headline(), self.detail())
             }
         }
@@ -1028,7 +1028,7 @@ pub(crate) mod tests {
         let mut r = Run::new(t0, 2);
         r.tick(at(3.0));
         assert!(r.cancel(at(4.0)));
-        assert_eq!(r.stage(), Stage::Cancelled);
+        assert_eq!(r.stage(), Stage::Canceled);
         assert!(!r.load_on());
         assert_eq!(r.intervals(), &[(0.0, Some(1.0))]);
     }
@@ -1123,7 +1123,7 @@ pub(crate) mod tests {
         assert!(v.retries(), "a first try is run again");
         v.attempt = 2;
         assert!(!v.retries());
-        v.stage = Stage::Cancelled;
+        v.stage = Stage::Canceled;
         assert_eq!(v.headline(), "Canceled: not detected");
         v.stage = Stage::Starting;
         v.attempt = 2;

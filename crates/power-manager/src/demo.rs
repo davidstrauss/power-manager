@@ -478,7 +478,7 @@ struct DemoOp {
     session: u64,
     /// Seconds since it started.
     step: u32,
-    cancelled: bool,
+    canceled: bool,
     /// Packets (firmware) or chunks (picture) to send.
     total: u16,
 }
@@ -796,7 +796,7 @@ impl Demo {
             }
             Cmd::CancelTransfer => {
                 if let Some(o) = self.op.as_mut() {
-                    o.cancelled = true;
+                    o.canceled = true;
                 }
             }
             Cmd::FirmwareFound { .. } | Cmd::FirmwareDownloaded { .. } | Cmd::OpFinished { .. } => {
@@ -812,7 +812,7 @@ impl Demo {
             op,
             session,
             step: 0,
-            cancelled: false,
+            canceled: false,
             total,
         });
     }
@@ -836,7 +836,7 @@ impl Demo {
             }
         }
         let Some(o) = self.op.as_mut() else { return };
-        let (session, op, step, cancelled, total) = (o.session, o.op, o.step, o.cancelled, o.total);
+        let (session, op, step, canceled, total) = (o.session, o.op, o.step, o.canceled, o.total);
         o.step += 1;
         let sending = match op {
             Op::Firmware => FLASH_SECS,
@@ -857,7 +857,7 @@ impl Demo {
         let finished =
             |ok: bool, message: String| op_event(session, OpEvent::Finished { op, ok, message });
         let event = match step {
-            _ if cancelled => {
+            _ if canceled => {
                 let what = match op {
                     Op::Firmware => update::AFTER_STOP,
                     Op::Picture => update::PICTURE_AFTER_STOP,
