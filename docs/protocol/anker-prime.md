@@ -548,6 +548,8 @@ Implemented in `prime_proto::ota` (sans-I/O builders, parsers and transfer state
 | Result | `04 06` or `03 06` push (`A3` %, `A4` result), up to 60 s after the last ack. Then it waits the reboot time (`08 89` `A4`, read as seconds, 10–300 s; else 60 s), reconnects read-only and compares the firmware version: only a changed version counts as success | Unverified |
 | Ctrl-C | Stops at once and sends nothing more: no abort or end command is documented | — |
 
+**The app** (experimental, untested on a charger) runs the same checks and transfer through the shared `prime-update` crate, with stricter locks: MCU image only (no module image, no `--allow-old`), the model must be Supported, and the serial typed in a confirmation dialog must match the one the charger reports on the transfer's own session. That session's allowlist holds only status, `00 89`, `00 63` and `00 64` and exists only for the confirmed transfer; the app's normal lists refuse every update request. Cancel stops sending at once, as Ctrl-C does. Afterwards the app reconnects read-only and reports success only if the firmware version changed.
+
 ---
 
 ## 8. Cloud usage summary

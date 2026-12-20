@@ -17,6 +17,10 @@
       without an account and pair chargers nearby with this computer instead.
     </p>
     <p>
+      Experimental and not yet tested on a charger: installing firmware updates,
+      and uploading a picture for the charger's screen.
+    </p>
+    <p>
       Supported so far: the Anker Prime Charger 160W (A2687). Power Manager is not
       affiliated with Anker.
     </p>
@@ -46,6 +50,18 @@
     <screenshot>
       <caption>Finding which port powers this computer by briefly loading the processor</caption>
       <image type="source" width="640" height="800">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/this-computer-detection.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Installing a firmware update (experimental) needs the charger's serial number typed</caption>
+      <image type="source" width="372" height="488">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/firmware-install.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A firmware update in progress, with the time left and Cancel</caption>
+      <image type="source" width="640" height="560">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/firmware-update.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choosing a picture for the charger's screen (experimental), with a preview</caption>
+      <image type="source" width="640" height="670">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/screen-picture.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>

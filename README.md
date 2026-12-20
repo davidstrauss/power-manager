@@ -4,7 +4,8 @@ A GNOME app (Rust, GTK4, libadwaita), shipped as a Flatpak, for monitoring and c
 
 - live per-port voltage, current and power;
 - brightness, port on/off, charging mode, screen-off time, orientation and automatic rotation;
-- automatic detection of which port powers this computer.
+- automatic detection of which port powers this computer;
+- experimental, not yet tested on a charger: firmware updates and a custom screen picture.
 
 You can sign in with your Anker account, or use it without one (guest mode).
 
@@ -34,6 +35,12 @@ The app never sends anything to a model that has not been tested. Other Anker de
 <img src="docs/screenshots/airplane-networks.png" width="560" alt="The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch">
 
 <img src="docs/screenshots/this-computer-detection.png" width="640" alt="Finding which port powers this computer, in step 2 of 3: a banner says the processor is busy and fans may spin up, with a Cancel button; a chart shows each port's change in watts against shaded bands for the processor's busy steps, with C1 rising about 7 W during the first step and again as the second begins while C2 and C3 stay flat; below, C1 at a 33% match so far, C2 at 0%, C3 idle, and a row to stop doing this automatically">
+
+<img src="docs/screenshots/firmware-install.png" width="372" alt="The confirmation dialog for an experimental firmware update, titled Install Firmware v1.7.0.0: a warning that installing firmware from the app has never been tested on a real charger and could stop it working for good, to keep the charger plugged in and the app open, and to type the charger's serial number to confirm; below, an empty serial number field, a Cancel button and an Install button that is still inactive">
+
+<img src="docs/screenshots/firmware-update.png" width="640" alt="The Firmware group during an experimental update: installed version v1.6.1.0, version v1.7.0.0 available (1.2 MB, downloaded and verified), release notes, and a progress row reading Sending the update, 40%, less than a minute left, with a Cancel button and a progress bar; the group's description explains that Cancel stops sending at once and the charger should keep its current firmware">
+
+<img src="docs/screenshots/screen-picture.png" width="640" alt="The Screen Picture group: an experimental note, the chosen file Sunset.bmp with a Choose Picture button, Fit set to Crop to Square, a 240 by 240 preview of a sunset over hills as the charger will show it (a 7 kB JPEG), and an Upload to Charger button with the note that it replaces the oldest of the charger's four pictures">
 
 The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
 

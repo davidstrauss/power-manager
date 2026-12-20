@@ -60,7 +60,9 @@ reaches Bluetooth.
 No subcommand can send a factory reset, language, port priority or port timers, protocol
 management or Wi-Fi commands. Only `ota --flash` can send firmware-update requests, and only
 the `screensaver` subcommands can send screensaver requests, each just its own (tests check
-that every other list, `prime-probe`'s and the app's included, refuses them). The
+that every other list, `prime-probe`'s and the app's normal ones included, refuses them; the
+app's experimental firmware and picture uploads use lists of their own, a subset of
+`ota --flash`'s without the module image and the same as `screensaver upload`'s). The
 tool does not turn the Bluetooth adapter on or off and does not pair at the operating-system
 level.
 
