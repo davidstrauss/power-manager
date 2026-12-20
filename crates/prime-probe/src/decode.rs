@@ -2,7 +2,7 @@
 
 use prime_proto::opcodes;
 use prime_proto::status::BleStatus;
-use prime_proto::tlv::{parse_tlvs, tlv_start, Tlv, TypedValue};
+use prime_proto::tlv::{Tlv, TypedValue};
 use prime_proto::Frame;
 
 pub fn hex(b: &[u8]) -> String {
@@ -58,22 +58,12 @@ pub fn frame_header(f: &Frame) -> String {
 /// show `00 A1 01 31 ...` / `04 A1 01 31`) or a TLV `A0` (the app's
 /// a status can also arrive in tag `a0`).
 pub fn response_status(plain: &[u8]) -> Option<BleStatus> {
-    if let Some(&first) = plain.first() {
-        if first < 0xA0 && (plain.len() == 1 || tlv_start(plain) == Some(1)) {
-            return Some(BleStatus::from_wire(first));
-        }
-    }
-    let start = tlv_start(plain)?;
-    let tlvs = parse_tlvs(&plain[start..]).ok()?;
-    tlvs.iter()
-        .find(|t| t.tag == 0xA0 && t.value.len() == 1)
-        .map(|t| BleStatus::from_wire(t.value[0]))
+    prime_proto::reply::status(plain)
 }
 
 /// The TLVs of a response payload, skipping a status byte or prefix.
 pub fn response_tlvs(plain: &[u8]) -> Option<Vec<Tlv>> {
-    let start = tlv_start(plain)?;
-    parse_tlvs(&plain[start..]).ok()
+    prime_proto::reply::tlvs(plain)
 }
 
 /// Lines describing each TLV: hex, text if printable, typed reading if the

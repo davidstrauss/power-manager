@@ -1350,6 +1350,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "prime-ble"
+version = "0.1.0"
+dependencies = [
+ "bluer",
+ "futures",
+ "prime-proto",
+ "rand 0.8.8",
+ "tokio",
+]
+
+[[package]]
+name = "prime-ctl"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "prime-ble",
+ "prime-proto",
+ "rand 0.8.8",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "prime-probe"
 version = "0.1.0"
 dependencies = [

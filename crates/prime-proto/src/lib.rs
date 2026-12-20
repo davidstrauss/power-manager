@@ -9,10 +9,14 @@
 //! a parameter (for example [`crypto::GcmLayout`] or [`frag::FragmentLayout`])
 //! rather than a hard-coded guess.
 
+pub mod a2687;
+pub mod account;
 pub mod crypto;
 pub mod frag;
 pub mod frame;
+pub mod handshake;
 pub mod opcodes;
+pub mod reply;
 pub mod requests;
 pub mod status;
 pub mod tlv;

@@ -148,14 +148,97 @@ pub fn get_all_info(body: StatusBody, t: u32) -> Vec<u8> {
 
 /// `02 0A` realtime poll as public A2687 implementations send it:
 /// A2 = bytes "US", A3 = bytes userId, A5 = u8 1, bare FE trailer.
+///
+/// The same request is the official app's "Bluetooth bind success" action
+/// (§14): see [`bind_success`].
 pub fn realtime(t: u32, user_id: &str) -> Vec<u8> {
+    bind_success(t, user_id, "US")
+}
+
+/// `02 0A` bind success (§14): `action_bluetooth_bind_success` with
+/// `countryCodeBytes` (A2, bytes; the app defaults to "US"), `chargingUserId`
+/// (A3, bytes) and `requestSource` (A5, u8 1), bare FE trailer. The A2345
+/// uses `02 0A` bind success with the same A2/A3 (§6.1).
+pub fn bind_success(t: u32, user_id: &str, country: &str) -> Vec<u8> {
     let b = user_id.as_bytes();
+    let c = country.as_bytes();
     encode_command(
         &[
-            (0xA2, Value::Bytes(b"US".to_vec())),
+            (0xA2, Value::Bytes(c[..c.len().min(16)].to_vec())),
             (0xA3, Value::Bytes(b[..b.len().min(250)].to_vec())),
             (0xA5, Value::U8(1)),
         ],
+        Trailer::Bare(t),
+        LengthMode::Short,
+    )
+    .expect("short")
+}
+
+/// A screen brightness in percent, 0..=100 (status TLV `A9`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Brightness(u8);
+
+/// A brightness value outside 0..=100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrightnessOutOfRange(pub i64);
+
+impl std::fmt::Display for BrightnessOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "brightness {} is outside 0..=100", self.0)
+    }
+}
+
+impl std::error::Error for BrightnessOutOfRange {}
+
+impl Brightness {
+    pub const MAX: u8 = 100;
+
+    pub fn new(percent: u8) -> Result<Self, BrightnessOutOfRange> {
+        if percent <= Self::MAX {
+            Ok(Brightness(percent))
+        } else {
+            Err(BrightnessOutOfRange(percent.into()))
+        }
+    }
+
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for Brightness {
+    type Error = BrightnessOutOfRange;
+
+    fn try_from(v: i64) -> Result<Self, Self::Error> {
+        u8::try_from(v)
+            .ok()
+            .and_then(|b| Brightness::new(b).ok())
+            .ok_or(BrightnessOutOfRange(v))
+    }
+}
+
+impl std::str::FromStr for Brightness {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let v: i64 = s
+            .trim()
+            .trim_end_matches('%')
+            .parse()
+            .map_err(|_| format!("{s:?} is not a number"))?;
+        Brightness::try_from(v).map_err(|e| e.to_string())
+    }
+}
+
+/// `02 04` set screen brightness (§13): the "single-value envelope"
+/// `A1 01 21, A2 = typed u8 <percent>, FE 04 <u32 LE ts>`.
+///
+/// Sent with function type 0x0F after the handshake. The device answers
+/// `0A 04` whose payload starts with a status byte, and reports the new
+/// value in status TLV `A9`.
+pub fn set_brightness(b: Brightness, t: u32) -> Vec<u8> {
+    encode_command(
+        &[(0xA2, Value::U8(b.percent()))],
         Trailer::Bare(t),
         LengthMode::Short,
     )
@@ -166,6 +249,70 @@ pub fn realtime(t: u32, user_id: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::frame::Frame;
+
+    #[test]
+    fn brightness_range() {
+        assert_eq!(Brightness::new(0).unwrap().percent(), 0);
+        assert_eq!(Brightness::new(100).unwrap().percent(), 100);
+        assert_eq!(Brightness::new(101), Err(BrightnessOutOfRange(101)));
+        assert!(Brightness::try_from(-1).is_err());
+        assert!(Brightness::try_from(1000).is_err());
+        assert_eq!("80".parse::<Brightness>().unwrap().percent(), 80);
+        assert_eq!("80%".parse::<Brightness>().unwrap().percent(), 80);
+        assert!("x".parse::<Brightness>().is_err());
+        assert!("101".parse::<Brightness>().is_err());
+    }
+
+    /// Published A2687 brightness bodies: djui/ankered (MIT) tests that the
+    /// decrypted plaintext of its `0x4204` frame has `A2 = 01 4B` (75 %), and
+    /// builds it as `A1 = 21, A2 = 01 <v>, FE = <u32 LE epoch>`; AnkerLinker's
+    /// `SingleValueTLV` and LYJW131's docs describe the same envelope.
+    #[test]
+    fn brightness_body_matches_public_envelope() {
+        let b = set_brightness(Brightness::new(75).unwrap(), 1);
+        assert_eq!(b, h("a10121a202014bfe0401000000"));
+        let tlvs = crate::tlv::parse_tlvs(&b).unwrap();
+        assert_eq!(crate::tlv::find(&tlvs, 0xA2), Some(&[0x01, 75][..]));
+        assert_eq!(
+            set_brightness(Brightness::new(0).unwrap(), 0x6763_0000),
+            h("a10121a2020100fe0400006367")
+        );
+        assert_eq!(
+            set_brightness(Brightness::new(100).unwrap(), 1),
+            h("a10121a2020164fe0401000000")
+        );
+    }
+
+    #[test]
+    fn bind_bodies() {
+        // 02 0A with "US" is byte for byte the published realtime vector.
+        assert_eq!(bind_success(1, ID40, "US"), realtime(1, ID40));
+        let b = bind_success(1, ID40, "DE");
+        let tlvs = crate::tlv::parse_tlvs(&b).unwrap();
+        assert_eq!(crate::tlv::find(&tlvs, 0xA2), Some(&[0x04, b'D', b'E'][..]));
+        let mut a3 = vec![0x04];
+        a3.extend_from_slice(ID40.as_bytes());
+        assert_eq!(crate::tlv::find(&tlvs, 0xA3), Some(&a3[..]));
+        assert_eq!(crate::tlv::find(&tlvs, 0xA5), Some(&[0x01, 0x01][..]));
+        // Legacy 00 23 (§4.1): handshake TLVs, no type bytes.
+        let mut want = h("a10401000000a228");
+        want.extend_from_slice(ID40.as_bytes());
+        want.extend_from_slice(&h("a3025553"));
+        assert_eq!(bind(1, ID40, "US"), want);
+    }
+
+    #[test]
+    fn brightness_frame_opcode() {
+        let f = Frame::request(
+            crate::frame::FUNCTION_TELEMETRY,
+            crate::opcodes::SET_BRIGHTNESS,
+            vec![0; 29],
+            true,
+        );
+        // djui/ankered asserts command 0x4204 for the encrypted frame.
+        assert_eq!(f.opcode, [0x42, 0x04]);
+        assert_eq!(&f.encode()[4..9], &[0x03, 0x00, 0x0F, 0x42, 0x04]);
+    }
 
     fn h(s: &str) -> Vec<u8> {
         hex::decode(s).unwrap()

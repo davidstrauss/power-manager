@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/prime-proto", "crates/prime-probe", "crates/anker-cloud", "crates/anker-fw"]
+members = [
+    "crates/prime-proto",
+    "crates/prime-probe",
+    "crates/prime-ble",
+    "crates/prime-ctl",
+    "crates/anker-cloud",
+    "crates/anker-fw",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +17,8 @@ publish = false
 
 [workspace.dependencies]
 prime-proto = { path = "crates/prime-proto" }
+prime-ble = { path = "crates/prime-ble" }
+anker-cloud = { path = "crates/anker-cloud" }
 aes = "0.8"
 aes-gcm = "0.10"
 cbc = "0.1"

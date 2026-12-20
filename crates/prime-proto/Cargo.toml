@@ -11,7 +11,7 @@ aes.workspace = true
 aes-gcm.workspace = true
 cbc.workspace = true
 p256.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
-rand.workspace = true

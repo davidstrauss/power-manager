@@ -1,0 +1,32 @@
+# prime-ctl: status and screen brightness for the Anker A2687.
+#
+# Build from the repository root (the build context must be the root so that
+# the whole Cargo workspace is visible; .containerignore keeps firmware and
+# target/ out of the context):
+#
+#   podman build -t localhost/prime-ctl -f tools/prime-ctl/Containerfile .
+#
+# See tools/prime-ctl/README.md for how to run it.
+
+FROM registry.fedoraproject.org/fedora:45 AS builder
+RUN dnf install -y --setopt=install_weak_deps=False \
+        rust cargo gcc pkgconf-pkg-config dbus-devel \
+    && dnf clean all
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p prime-ctl \
+    && install -Dm755 target/release/prime-ctl /out/prime-ctl
+
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install -y --setopt=install_weak_deps=False dbus-libs \
+    && dnf clean all
+COPY --from=builder /out/prime-ctl /usr/local/bin/prime-ctl
+# The guest ID is kept here; mount a named volume on /state so that repeated
+# runs reuse it. World-writable so it works with --userns=keep-id (Podman
+# copies these permissions into a fresh named volume).
+ENV XDG_STATE_HOME=/state
+RUN mkdir -p /state && chmod 1777 /state
+VOLUME /state
+ENTRYPOINT ["/usr/local/bin/prime-ctl"]
+CMD ["--help"]
