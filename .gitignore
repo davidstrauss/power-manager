@@ -11,6 +11,12 @@
 # Firmware images downloaded by anker-fw (Anker's binaries; never commit)
 /firmware/
 
+# Flatpak build outputs
+/build-dir/
+/.flatpak-builder/
+/repo/
+/*.flatpak
+
 # Android bug reports and Bluetooth captures (personal data; never commit)
 *.zip
 *.btsnoop

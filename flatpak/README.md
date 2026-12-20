@@ -8,11 +8,13 @@ itself a Flatpak.
 
 From the root of this repository. Use the installation that has your Flathub remote; `flatpak remotes --show-details` shows whether it's `system` or `user`.
 
-The system installation (Silverblue's usual setup):
+The system installation (Silverblue's usual setup). Flatpak Builder's sandbox can't write into the system installation (`open(O_TMPFILE): Permission denied`), so export to a local repo, bundle it, and install the bundle; the app then uses the system's GNOME runtime:
 
 ```sh
 flatpak install --system flathub org.flatpak.Builder
-flatpak run org.flatpak.Builder --system --install --install-deps-from=flathub --force-clean build-dir flatpak/net.davidstrauss.PowerManager.json
+flatpak run org.flatpak.Builder --system --install-deps-from=flathub --force-clean --repo=repo build-dir flatpak/net.davidstrauss.PowerManager.json
+flatpak build-bundle repo power-manager.flatpak net.davidstrauss.PowerManager
+flatpak install --user -y power-manager.flatpak
 ```
 
 Or a per-user installation (keeps a second copy of the runtimes):

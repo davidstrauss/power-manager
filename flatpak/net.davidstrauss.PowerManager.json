@@ -49,6 +49,8 @@
                         "captures",
                         "build-dir",
                         ".flatpak-builder",
+                        "repo",
+                        "power-manager.flatpak",
                         ".task"
                     ]
                 },
