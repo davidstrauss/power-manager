@@ -2,6 +2,7 @@
 //! keyring work. The UI sends [`Cmd`]s and receives [`Event`]s; nothing here
 //! touches GTK.
 
+use crate::airplane::{self, Matcher, Watch, WifiAction, WifiScan};
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort};
 use crate::this_computer::{self, Action, Detector, Sample};
@@ -121,6 +122,13 @@ pub enum Cmd {
         enabled: bool,
         limits: TravelLimits,
     },
+    /// A Wi-Fi reading from NetworkManager.
+    Wifi(WifiScan),
+    /// Mark (or unmark) a Wi-Fi network as an airplane network.
+    MarkAirplane {
+        ssid: String,
+        on: bool,
+    },
     /// From a session: a confirmed "this computer" port for a charger.
     RememberThisComputer {
         key: String,
@@ -144,6 +152,19 @@ pub enum Event {
     State(AppState),
     /// Something to show briefly.
     Toast(String),
+    /// The Wi-Fi network this computer is on, and whether it counts as an
+    /// airplane network.
+    Wifi {
+        connected: Option<String>,
+        kind: Option<airplane::Kind>,
+    },
+    /// Travel mode was turned on because of this airplane network.
+    TravelAutoOn(String),
+    /// This computer left the airplane network that turned travel mode on,
+    /// so it was turned off again.
+    TravelAutoOff(String),
+    /// An airplane network is around: offer travel mode.
+    TravelOffer(String),
     /// About the session with id `session` (older sessions' events are stale).
     Charger {
         session: u64,
@@ -180,6 +201,8 @@ pub fn spawn() -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = async_channel::unbounded();
     let own_tx = cmd_tx.clone();
+    let wifi_tx = cmd_tx.clone();
+    crate::wifi::spawn(move |scan| wifi_tx.send(Cmd::Wifi(scan)).is_ok());
     std::thread::Builder::new()
         .name("backend".into())
         .spawn(move || {
@@ -236,19 +259,91 @@ struct Backend {
     account: Option<AccountSession>,
     guest: Option<String>,
     session: Option<Running>,
+    /// Airplane networks: the built-in list plus the user's marks.
+    matcher: Matcher,
+    watch: Watch,
+    /// The last Wi-Fi reading.
+    wifi: Option<WifiScan>,
+    /// The last Wi-Fi state sent to the UI.
+    wifi_shown: Option<(Option<String>, Option<airplane::Kind>)>,
 }
 
 impl Backend {
     fn new(ev: EventTx, own: mpsc::UnboundedSender<Cmd>) -> Self {
         let dir = store::config_dir();
+        let state = store::load_state(&dir);
         Backend {
             ev,
             own,
-            state: store::load_state(&dir),
+            matcher: Matcher::new(&airplane::builtin(), &state.airplane_marked),
+            state,
             dir,
             account: None,
             guest: None,
             session: None,
+            watch: Watch::default(),
+            wifi: None,
+            wifi_shown: None,
+        }
+    }
+
+    /// Send travel mode's settings to the charger session, if one is open.
+    fn travel_to_session(&self) {
+        if let Some(r) = &self.session {
+            let _ = r.tx.send(SessCmd::Travel(self.state.travel.config()));
+        }
+    }
+
+    /// Act on a Wi-Fi reading: turn travel mode on or off for an airplane
+    /// network, or offer it.
+    fn on_wifi(&mut self, scan: WifiScan) {
+        let today = airplane::day(u64::from(now_secs()));
+        let actions = self.watch.on_scan(
+            &self.matcher,
+            &scan,
+            self.state.travel.enabled,
+            self.state.travel.auto_ssid.as_deref(),
+            &self.state.airplane_offers,
+            today,
+        );
+        let shown = (
+            scan.connected.clone(),
+            scan.connected.as_deref().and_then(|c| self.matcher.find(c)),
+        );
+        if self.wifi_shown.as_ref() != Some(&shown) {
+            self.emit(Event::Wifi {
+                connected: shown.0.clone(),
+                kind: shown.1,
+            });
+            self.wifi_shown = Some(shown);
+        }
+        self.wifi = Some(scan);
+        if actions.is_empty() {
+            return;
+        }
+        let mut events = Vec::new();
+        for a in actions {
+            match a {
+                WifiAction::EnableAuto(s) => {
+                    self.state.travel.enabled = true;
+                    self.state.travel.auto_ssid = Some(s.clone());
+                    events.push(Event::TravelAutoOn(s));
+                }
+                WifiAction::DisableAuto(s) => {
+                    self.state.travel.enabled = false;
+                    self.state.travel.auto_ssid = None;
+                    events.push(Event::TravelAutoOff(s));
+                }
+                WifiAction::Offer(s) => {
+                    airplane::offered(&mut self.state.airplane_offers, &s, today);
+                    events.push(Event::TravelOffer(s));
+                }
+            }
+        }
+        self.save_state();
+        self.travel_to_session();
+        for e in events {
+            self.emit(e);
         }
     }
 
@@ -382,13 +477,29 @@ impl Backend {
             }
             Cmd::SetTravel { enabled, limits } => {
                 let t = &mut self.state.travel;
-                if (t.enabled, t.limits) != (enabled, limits) {
-                    t.enabled = enabled;
-                    t.limits = limits;
+                let mut changed = (t.enabled, t.limits) != (enabled, limits);
+                t.enabled = enabled;
+                t.limits = limits;
+                if !enabled {
+                    // Turned off (or undone) while an airplane network had
+                    // turned it on: stay off until that network is left.
+                    if let Some(a) = t.auto_ssid.take() {
+                        self.watch.dismiss(&a);
+                        changed = true;
+                    }
+                }
+                if changed {
                     self.save_state();
                 }
-                if let Some(r) = &self.session {
-                    let _ = r.tx.send(SessCmd::Travel(self.state.travel.config()));
+                self.travel_to_session();
+            }
+            Cmd::Wifi(scan) => self.on_wifi(scan),
+            Cmd::MarkAirplane { ssid, on } => {
+                self.state.mark_airplane(&ssid, on);
+                self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane_marked);
+                self.save_state();
+                if let Some(scan) = self.wifi.clone() {
+                    self.on_wifi(scan);
                 }
             }
             Cmd::RememberThisComputer { key, port } => {

@@ -6,6 +6,7 @@
 //!   guest mode on/off, chargers paired in guest mode, preferences and the
 //!   "this computer" port cache.
 
+use crate::airplane::normalize;
 use crate::config::{APP_ID, CONFIG_DIR_NAME};
 use crate::model::PairedCharger;
 use crate::travel::{SavedProfile, TravelConfig, TravelLimits};
@@ -210,6 +211,9 @@ pub struct CachedPort {
 pub struct TravelPrefs {
     pub enabled: bool,
     pub limits: TravelLimits,
+    /// The airplane Wi-Fi that turned travel mode on, if it was automatic;
+    /// leaving that network turns it off again.
+    pub auto_ssid: Option<String>,
 }
 
 impl TravelPrefs {
@@ -230,9 +234,23 @@ pub struct AppState {
     /// By charger serial (or address when the serial is unknown).
     pub this_computer: BTreeMap<String, CachedPort>,
     pub travel: TravelPrefs,
+    /// Wi-Fi networks the user marked as airplane networks.
+    pub airplane_marked: Vec<String>,
+    /// When travel mode was last offered for each airplane network (by
+    /// normalized name, in days since 1970).
+    pub airplane_offers: BTreeMap<String, u32>,
 }
 
 impl AppState {
+    /// Mark (`on`) or unmark a Wi-Fi network as an airplane network.
+    pub fn mark_airplane(&mut self, ssid: &str, on: bool) {
+        let n = normalize(ssid);
+        self.airplane_marked.retain(|m| normalize(m) != n);
+        if on && !n.is_empty() {
+            self.airplane_marked.push(ssid.to_string());
+        }
+    }
+
     pub fn add_paired(&mut self, mac: &str, name: Option<String>) {
         if let Some(p) = self.paired.iter_mut().find(|p| p.mac == mac) {
             if name.is_some() {
@@ -428,6 +446,23 @@ mod tests {
         let all = load_saved_profiles(&dir);
         assert_eq!(all.len(), 1);
         assert!(all.contains_key("OTHER"));
+    }
+
+    #[test]
+    fn airplane_marks() {
+        let mut s = AppState::default();
+        s.mark_airplane("Condor WiFi", true);
+        s.mark_airplane("condor-wifi", true);
+        assert_eq!(s.airplane_marked, ["condor-wifi"], "one entry per network");
+        s.mark_airplane("CONDOR WIFI", false);
+        assert!(s.airplane_marked.is_empty());
+        s.mark_airplane("!!", true);
+        assert!(s.airplane_marked.is_empty());
+        s.travel.auto_ssid = Some("FlyNet".into());
+        s.airplane_offers.insert("bawifi".into(), 20000);
+        let d = tempfile::tempdir().unwrap();
+        save_state(d.path(), &s).unwrap();
+        assert_eq!(load_state(d.path()), s);
     }
 
     #[test]

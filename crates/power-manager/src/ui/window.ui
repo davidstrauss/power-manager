@@ -326,6 +326,7 @@
                                       <object class="AdwSwitchRow" id="travel_row">
                                         <property name="title">_Travel Mode</property>
                                         <property name="use-underline">True</property>
+                                        <property name="use-markup">False</property>
                                         <property name="subtitle">Off</property>
                                         <property name="subtitle-lines">0</property>
                                       </object>
@@ -385,6 +386,15 @@
                                         <style>
                                           <class name="property"/>
                                         </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwSwitchRow" id="airplane_row">
+                                        <property name="title">Airplane _Network</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="use-markup">False</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="visible">False</property>
                                       </object>
                                     </child>
                                   </object>

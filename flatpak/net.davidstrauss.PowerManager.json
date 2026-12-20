@@ -13,7 +13,8 @@
         "--socket=wayland",
         "--socket=fallback-x11",
         "--device=dri",
-        "--system-talk-name=org.bluez"
+        "--system-talk-name=org.bluez",
+        "--system-talk-name=org.freedesktop.NetworkManager"
     ],
     "build-options": {
         "append-path": "/usr/lib/sdk/rust-stable/bin",

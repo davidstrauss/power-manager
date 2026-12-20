@@ -1,5 +1,6 @@
 //! Power Manager: a GNOME app for Anker Prime chargers.
 
+mod airplane;
 mod backend;
 mod config;
 mod history;
@@ -8,6 +9,7 @@ mod store;
 mod this_computer;
 mod travel;
 mod ui;
+mod wifi;
 
 use adw::prelude::*;
 use gtk::{gio, glib};

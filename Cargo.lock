@@ -2074,6 +2074,7 @@ version = "0.1.0"
 dependencies = [
  "anker-cloud",
  "async-channel",
+ "dbus",
  "gtk4",
  "libadwaita",
  "oo7",
@@ -2084,6 +2085,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -245,12 +245,14 @@ pub struct TravelRows {
 
 /// What the travel rows show. `view` comes from the charger session (`None`
 /// before the first report); the limits shown are the session's while
-/// travel mode is on, else what it would apply now.
+/// travel mode is on, else what it would apply now. `auto_ssid`: the
+/// airplane network that turned travel mode on, if one did.
 pub fn rows(
     config: TravelConfig,
     view: Option<&TravelView>,
     st: &Status,
     laptop: Option<usize>,
+    auto_ssid: Option<&str>,
 ) -> TravelRows {
     let on = st.controls.map(|c| c.is_none_or(|c| c.on));
     let in_use = st.ports.map(|p| p.is_some_and(|p| p.active()));
@@ -268,6 +270,10 @@ pub fn rows(
         (true, Some(p)) => p.describe(),
         (false, Some(p @ (Phase::Restoring | Phase::Failed(_)))) => p.describe(),
         (false, _) => Phase::Off.describe(),
+    };
+    let state = match auto_ssid.filter(|_| config.enabled) {
+        Some(s) => format!("Turned on by the airplane Wi-Fi “{s}”. {state}"),
+        None => state,
     };
     TravelRows {
         state,
@@ -741,7 +747,7 @@ mod tests {
         let st = status(0, &USER_AB, ALL_ON);
         let off_cfg = off();
         // Off: a preview of what it would apply, from the live status.
-        let r = rows(off_cfg, None, &st, Some(0));
+        let r = rows(off_cfg, None, &st, Some(0), None);
         assert_eq!(r.state, "Off");
         assert_eq!(r.limits_title, "Port Limits When On");
         assert_eq!(r.limits, "C1 45 W (this computer) · C2 20 W · C3 off");
@@ -750,7 +756,7 @@ mod tests {
             .starts_with("Port C1, this computer, 45 watts"));
         assert_eq!(r.saved, None);
         // Nothing reported yet: every port counts as on.
-        let r = rows(off_cfg, None, &Status::default(), None);
+        let r = rows(off_cfg, None, &Status::default(), None, None);
         assert_eq!(r.limits, "C1 21 W · C2 21 W · C3 21 W");
 
         // On and applied: the session's limits.
@@ -763,8 +769,18 @@ mod tests {
             limits: Some([45, 20, 0]),
             saved: Some(saved.clone()),
         };
-        let r = rows(on(L), Some(&v), &st, Some(0));
+        let r = rows(on(L), Some(&v), &st, Some(0), None);
         assert_eq!(r.state, "Applied");
+        let auto = rows(on(L), Some(&v), &st, Some(0), Some("DeltaWiFi"));
+        assert_eq!(
+            auto.state,
+            "Turned on by the airplane Wi-Fi “DeltaWiFi”. Applied"
+        );
+        assert_eq!(
+            rows(off_cfg, Some(&v), &st, Some(0), Some("DeltaWiFi")).state,
+            "Off",
+            "a stale network name is not shown while off"
+        );
         assert_eq!(r.limits_title, "Port Limits Applied");
         assert_eq!(
             r.saved.as_deref(),
@@ -775,11 +791,11 @@ mod tests {
             ..v
         };
         assert_eq!(
-            rows(on(L), Some(&v), &st, Some(0)).limits_title,
+            rows(on(L), Some(&v), &st, Some(0), None).limits_title,
             "Port Limits"
         );
         assert_eq!(
-            rows(on(L), None, &st, Some(0)).state,
+            rows(on(L), None, &st, Some(0), None).state,
             "Waiting for the charger's settings…"
         );
 
@@ -789,13 +805,13 @@ mod tests {
             limits: None,
             saved: Some(saved),
         };
-        let r = rows(off_cfg, Some(&v), &st, Some(0));
+        let r = rows(off_cfg, Some(&v), &st, Some(0), None);
         assert!(r.state.starts_with("Restoring"));
         assert!(r.saved.is_some());
         // The laptop port switched off is not marked.
         let mut st = st;
         st.controls[0] = Some(PortControl::default());
-        let r = rows(off_cfg, None, &st, Some(0));
+        let r = rows(off_cfg, None, &st, Some(0), None);
         assert_eq!(r.limits, "C1 off · C2 32 W · C3 32 W");
     }
 

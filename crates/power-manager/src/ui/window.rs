@@ -3,6 +3,7 @@
 use super::history_chart::HistoryChart;
 use super::port_group::PortGroup;
 use super::sign_in::SignInDialog;
+use crate::airplane;
 use crate::backend::{ChargerEvent, Cmd, Event};
 use crate::config::{APP_ID, APP_NAME};
 use crate::history::{self, History, Sample, SERIES};
@@ -151,6 +152,8 @@ mod imp {
         #[template_child]
         pub travel_saved_row: TemplateChild<adw::ActionRow>,
         #[template_child]
+        pub airplane_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub port1: TemplateChild<PortGroup>,
         #[template_child]
         pub port2: TemplateChild<PortGroup>,
@@ -188,6 +191,8 @@ mod imp {
         /// Travel mode on the open charger, as its session last reported.
         pub travel_view: RefCell<Option<TravelView>>,
         pub travel_debounce: RefCell<Option<glib::SourceId>>,
+        /// The Wi-Fi network this computer is on, if any.
+        pub wifi: RefCell<Option<String>>,
 
         /// Power history per charger (by Bluetooth address), this run only.
         pub histories: RefCell<HashMap<String, Rc<RefCell<History>>>>,
@@ -424,6 +429,56 @@ impl Window {
                     w.travel_amount_changed();
                 }
             });
+        let w = self.downgrade();
+        imp.airplane_row.connect_active_notify(move |row| {
+            if let Some(w) = w.upgrade() {
+                let imp = w.imp();
+                let ssid = imp.wifi.borrow().clone();
+                if let (false, Some(ssid)) = (imp.updating.get(), ssid) {
+                    w.send(Cmd::MarkAirplane {
+                        ssid,
+                        on: row.is_active(),
+                    });
+                }
+            }
+        });
+    }
+
+    /// The Wi-Fi network changed (or its airplane marking did).
+    fn show_wifi(&self, connected: Option<String>, kind: Option<airplane::Kind>) {
+        let imp = self.imp();
+        imp.airplane_row.set_visible(connected.is_some());
+        if let Some(ssid) = &connected {
+            let r = airplane::mark_row(ssid, kind);
+            imp.updating.set(true);
+            imp.airplane_row.set_active(r.active);
+            imp.updating.set(false);
+            imp.airplane_row.set_sensitive(r.sensitive);
+            imp.airplane_row.set_subtitle(&r.subtitle);
+        }
+        imp.wifi.replace(connected);
+    }
+
+    /// A toast with one button; network names are shown as typed, not markup.
+    fn toast_with(&self, title: &str, button: &str, on_click: impl Fn(&Self) + 'static) {
+        let t = adw::Toast::builder()
+            .title(glib::markup_escape_text(title))
+            .button_label(button)
+            .timeout(15)
+            .priority(adw::ToastPriority::High)
+            .build();
+        let w = self.downgrade();
+        t.connect_button_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                on_click(&w);
+            }
+        });
+        self.imp().toasts.add_toast(t);
+    }
+
+    fn set_travel_enabled(&self, on: bool) {
+        // The switch's handler sends the change.
+        self.imp().travel_row.set_active(on);
     }
 
     /// Travel mode as the controls show it.
@@ -475,11 +530,13 @@ impl Window {
     fn update_travel(&self) {
         let imp = self.imp();
         let st = imp.status.borrow().clone().unwrap_or_default();
+        let auto_ssid = imp.state.borrow().travel.auto_ssid.clone();
         let r = travel::rows(
             self.travel_config(),
             imp.travel_view.borrow().as_ref(),
             &st,
             imp.this_computer.get().map(|t| t.port),
+            auto_ssid.as_deref(),
         );
         imp.travel_row.set_subtitle(&r.state);
         imp.travel_limits_row.set_title(r.limits_title);
@@ -697,6 +754,24 @@ impl Window {
             }
             Event::State(s) => self.set_state(s),
             Event::Toast(s) => self.toast(&s),
+            Event::Wifi { connected, kind } => self.show_wifi(connected, kind),
+            Event::TravelAutoOn(ssid) => self.toast_with(
+                &format!("Travel mode is on for the airplane Wi-Fi “{ssid}”"),
+                "_Undo",
+                |w| w.set_travel_enabled(false),
+            ),
+            Event::TravelAutoOff(ssid) => self.toast(&glib::markup_escape_text(&format!(
+                "Left the airplane Wi-Fi “{ssid}”: travel mode is off and your own setup \
+                 comes back"
+            ))),
+            Event::TravelOffer(ssid) => self.toast_with(
+                &format!(
+                    "Airplane Wi-Fi “{ssid}” is nearby. Travel mode keeps the charger under a \
+                     seat outlet's limit."
+                ),
+                "_Turn On",
+                |w| w.set_travel_enabled(true),
+            ),
             Event::Charger { session, event } => {
                 if session == imp.session.get() {
                     self.charger_event(event);
@@ -719,9 +794,10 @@ impl Window {
             imp.travel_laptop_row.set_value(f64::from(l.laptop_w));
         }
         imp.updating.set(false);
-        self.update_travel();
         self.apply_show_history(s.prefs.show_history);
         imp.state.replace(s);
+        self.update_travel();
+        self.update_charger_page();
         self.rebuild_list();
     }
 
