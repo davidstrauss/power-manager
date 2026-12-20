@@ -2,23 +2,39 @@
 
 use crate::link::{le_filter, powered_adapter};
 use crate::session::Error;
-use bluer::{AdapterEvent, Address, DiscoveryFilter, DiscoveryTransport, Uuid};
+use bluer::{AdapterEvent, Address, DiscoveryFilter, DiscoveryTransport, Uuid, UuidExt};
 use futures::StreamExt;
+use prime_proto::models::{identify_advert, Advert, ADV_2215, ADV_FF09};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-/// The 16-bit service UUID every Prime charger advertises (§3).
+/// The 16-bit service UUID the 8c85 family advertises (§3).
 pub fn uuid_ff09() -> Uuid {
-    Uuid::parse_str("0000ff09-0000-1000-8000-00805f9b34fb").expect("static uuid")
+    Uuid::from_u16(ADV_FF09)
 }
 
-/// A device seen advertising service 0xFF09.
+/// The 16-bit service UUID the A1340 power bank advertises (§3).
+pub fn uuid_2215() -> Uuid {
+    Uuid::from_u16(ADV_2215)
+}
+
+/// A device seen advertising service 0xFF09 or 0x2215.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub address: Address,
     /// The advertised name; on the A2687 this is the serial number (§12).
     pub name: Option<String>,
     pub rssi: Option<i16>,
+    /// The 16-bit service UUIDs it advertises.
+    pub services: Vec<u16>,
+}
+
+impl Found {
+    /// Which model this is, as far as the advert tells
+    /// ([`prime_proto::models::identify_advert`]).
+    pub fn advert(&self) -> Advert {
+        identify_advert(&self.services, self.name.as_deref()).unwrap_or(Advert::UnknownAnker)
+    }
 }
 
 /// Scan for up to `duration` and return the members of `wanted` that were
@@ -59,14 +75,15 @@ pub async fn nearby(wanted: &[Address], duration: Duration) -> Result<BTreeSet<A
     Ok(confirmed)
 }
 
-/// Scan for `duration` and list every device advertising service 0xFF09.
+/// Scan for `duration` and list every device advertising service 0xFF09 or
+/// 0x2215. [`Found::advert`] tells which model each one is; most are not
+/// A2687s.
 pub async fn chargers(duration: Duration) -> Result<Vec<Found>, Error> {
     let (_session, adapter) = powered_adapter().await?;
-    let ff09 = uuid_ff09();
     adapter
         .set_discovery_filter(DiscoveryFilter {
             transport: DiscoveryTransport::Le,
-            uuids: HashSet::from([ff09]),
+            uuids: HashSet::from([uuid_ff09(), uuid_2215()]),
             duplicate_data: true,
             ..Default::default()
         })
@@ -88,13 +105,15 @@ pub async fn chargers(duration: Duration) -> Result<Vec<Found>, Error> {
         let Ok(d) = adapter.device(a) else { continue };
         let uuids = d.uuids().await.ok().flatten().unwrap_or_default();
         let rssi = d.rssi().await.ok().flatten();
-        if !uuids.contains(&ff09) || rssi.is_none() {
+        let services: Vec<u16> = uuids.iter().filter_map(|u| u.as_u16()).collect();
+        if rssi.is_none() || !services.iter().any(|s| [ADV_FF09, ADV_2215].contains(s)) {
             continue;
         }
         out.push(Found {
             address: a,
             name: d.name().await.ok().flatten(),
             rssi,
+            services,
         });
     }
     Ok(out)

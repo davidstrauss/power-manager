@@ -1042,6 +1042,7 @@ impl Window {
             mac,
             identity,
             name: e.serial.clone(),
+            model: e.model.clone(),
         });
     }
 
@@ -1084,6 +1085,7 @@ impl Window {
             session,
             mac,
             name: e.serial.clone(),
+            model: e.model.clone(),
         });
     }
 

@@ -3,7 +3,9 @@
 //! touches GTK.
 
 use crate::airplane::{self, Matcher, Watch, WifiAction, WifiScan};
-use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
+use crate::model::{
+    support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
+};
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort};
 use crate::this_computer::{self, Action, Detector, Sample};
 use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
@@ -12,6 +14,7 @@ use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
 use prime_proto::a2687::Status;
 use prime_proto::frame::FUNCTION_TELEMETRY;
+use prime_proto::models::{Model, SupportLevel};
 use prime_proto::opcodes::{
     BIND_SUCCESS, GET_ALL_INFO, SET_AUTO_ROTATE, SET_BRIGHTNESS, SET_CHARGING_MODE,
     SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
@@ -59,22 +62,58 @@ static EXTRA: [Entry; 8] = [
 ];
 pub const ALLOWLIST: Allowlist = Allowlist::new(&EXTRA);
 
+/// For an untested model with a known read path: the handshake and read all
+/// info, and nothing else, not even bind success. No model qualifies yet
+/// (see [`prime_proto::models`]), so the app never uses it today.
+static READ_ONLY_EXTRA: [Entry; 1] = [telemetry(GET_ALL_INFO, "read: get all device info")];
+pub const READ_ONLY_ALLOWLIST: Allowlist = Allowlist::new(&READ_ONLY_EXTRA);
+
+/// The allowlist for a model's support level: the full one only for a tested
+/// model, the read-only one for an untested model, and none at all (no
+/// session) for a model that is only detected.
+pub fn allowlist_for(support: SupportLevel) -> Option<Allowlist> {
+    match support {
+        SupportLevel::Supported => Some(ALLOWLIST),
+        SupportLevel::ReadOnlyUntested => Some(READ_ONLY_ALLOWLIST),
+        SupportLevel::DetectOnly => None,
+    }
+}
+
 /// Whether the app sends this write: a hard check on top of the opcode
-/// allowlist, because the custom profile shares `02 06` with the charging
-/// mode.
-///
-/// The custom profile is allowed only as travel mode uses it (protocol doc
+/// allowlist. Nothing is written to a model that is not `Supported`. And
+/// because the custom profile shares `02 06` with the charging mode, the
+/// custom profile is allowed only as travel mode uses it (protocol doc
 /// §16): mode value 2, the one confirmed on hardware, with every port at 0
 /// or 15–140 W and at most 160 W in total. Travel mode writes its limits
 /// this way and, when it ends, writes the user's stored profile (status
 /// `AB`) back the same way. The charger acknowledges this write with 0x04
 /// even when it applies it, so travel mode confirms it from status instead.
-pub fn app_sends(w: &Write) -> bool {
+pub fn app_sends(support: SupportLevel, w: &Write) -> bool {
+    if !support.allows_writes() {
+        return false;
+    }
     match w {
         Write::CustomPower(c) => {
             c.mode == CustomPower::MODE && CustomPower::check_watts(&c.watts).is_ok()
         }
         _ => true,
+    }
+}
+
+/// Why the app will not open a session with a model, or `None` if it will.
+/// Only a supported model gets a session: the app has no read-only view.
+pub fn connect_refusal(model: Option<&str>) -> Option<String> {
+    let known = model.and_then(Model::by_code);
+    match (known, support_of(model)) {
+        (_, SupportLevel::Supported) => None,
+        (Some(m), _) => Some(format!(
+            "The {} ({}) is not supported yet. Only the A2687 has been tested; this app sends \
+             nothing to other models.",
+            m.name, m.code
+        )),
+        (None, _) => {
+            Some("This device's model is not recognised, so the app does not connect to it.".into())
+        }
     }
 }
 
@@ -100,17 +139,22 @@ pub enum Cmd {
     /// Reload the account's devices and scan for chargers nearby.
     Refresh,
     /// `session` is chosen by the UI; events carry it back.
+    /// `model` is the list entry's model code; only a supported model is
+    /// connected to ([`connect_refusal`]).
     Connect {
         session: u64,
         mac: String,
         identity: IdentityKind,
         name: Option<String>,
+        model: Option<String>,
     },
-    /// Bind a (reset) charger to the guest ID, then connect.
+    /// Bind a (reset) charger to the guest ID, then connect. Supported
+    /// models only, as `Connect`.
     Pair {
         session: u64,
         mac: String,
         name: Option<String>,
+        model: Option<String>,
     },
     Disconnect,
     /// Change one setting on the connected charger.
@@ -237,6 +281,8 @@ enum SessCmd {
 struct Running {
     tx: mpsc::UnboundedSender<SessCmd>,
     task: JoinHandle<()>,
+    /// The connected model's support level; writes need `Supported`.
+    support: SupportLevel,
 }
 
 /// What a session needs for "this computer" detection.
@@ -450,20 +496,28 @@ impl Backend {
                 mac,
                 identity,
                 name,
+                model,
             } => {
                 let id = match identity {
                     IdentityKind::Account => self.account.as_ref().map(|a| a.user_id.clone()),
                     IdentityKind::Guest => self.guest_id().await,
                 };
-                self.start_session(session, mac, id, false, name).await;
+                self.start_session(session, mac, id, false, name, model)
+                    .await;
             }
-            Cmd::Pair { session, mac, name } => {
+            Cmd::Pair {
+                session,
+                mac,
+                name,
+                model,
+            } => {
                 let id = self.guest_id().await;
-                self.start_session(session, mac, id, true, name).await;
+                self.start_session(session, mac, id, true, name, model)
+                    .await;
             }
             Cmd::Disconnect => self.stop_session().await,
             Cmd::Write(w) => {
-                if let Some(r) = self.session.as_ref().filter(|_| app_sends(&w)) {
+                if let Some(r) = self.session.as_ref().filter(|r| app_sends(r.support, &w)) {
                     let _ = r.tx.send(SessCmd::Write(w));
                 }
             }
@@ -544,11 +598,25 @@ impl Backend {
         user_id: Option<String>,
         pair: bool,
         name: Option<String>,
+        model: Option<String>,
     ) {
         self.stop_session().await;
         let ev = self.ev.clone();
         let send = move |event| {
             let _ = ev.try_send(Event::Charger { session: id, event });
+        };
+        // Nothing, not even the handshake, goes to a model that is not
+        // supported.
+        if let Some(why) = connect_refusal(model.as_deref()) {
+            send(ChargerEvent::Ended(EndReason::Failed(why)));
+            return;
+        }
+        let support = support_of(model.as_deref());
+        let Some(allowlist) = allowlist_for(support) else {
+            send(ChargerEvent::Ended(EndReason::Failed(
+                "This model is not supported yet.".into(),
+            )));
+            return;
         };
         let Some(user_id) = user_id else {
             send(ChargerEvent::Ended(EndReason::Failed(
@@ -565,7 +633,7 @@ impl Backend {
         if pair {
             // Remember the charger before trying: a half-finished pairing
             // still leaves it bound to the guest ID.
-            self.state.add_paired(&addr.to_string(), name);
+            self.state.add_paired(&addr.to_string(), name, model);
             self.save_state();
         }
         let (tx, rx) = mpsc::unbounded_channel();
@@ -578,8 +646,13 @@ impl Backend {
             config: self.state.travel.config(),
             dir: self.dir.clone(),
         };
-        let task = tokio::spawn(run_session(addr, user_id, pair, detect, travel, rx, send));
-        self.session = Some(Running { tx, task });
+        let link = Link {
+            addr,
+            allowlist,
+            support,
+        };
+        let task = tokio::spawn(run_session(link, user_id, pair, detect, travel, rx, send));
+        self.session = Some(Running { tx, task, support });
     }
 }
 
@@ -600,6 +673,7 @@ async fn scan_nearby() -> Result<Vec<NearbyCharger>, String> {
                 .into_iter()
                 .map(|f| NearbyCharger {
                     mac: f.address.to_string(),
+                    model: f.advert().model().map(|m| m.code.to_string()),
                     name: f.name,
                 })
                 .collect()
@@ -695,13 +769,22 @@ fn end_reason(e: &prime_ble::Error) -> EndReason {
     }
 }
 
-async fn establish(
+/// The charger a session talks to, and what it may send it.
+#[derive(Clone, Copy)]
+struct Link {
     addr: prime_ble::Address,
+    /// From [`allowlist_for`] the model's support level.
+    allowlist: Allowlist,
+    support: SupportLevel,
+}
+
+async fn establish(
+    link: &Link,
     user_id: &str,
     opts: &ConnectOptions,
     send: &(impl Fn(ChargerEvent) + Send),
 ) -> Result<Session, prime_ble::Error> {
-    Session::establish(addr, user_id, ALLOWLIST, opts, |step| {
+    Session::establish(link.addr, user_id, link.allowlist, opts, |step| {
         send(ChargerEvent::Progress(step.describe().to_string()))
     })
     .await
@@ -710,7 +793,7 @@ async fn establish(
 /// Bind a reset charger to `user_id`: a handshake that tolerates the identity
 /// refusal an unbound charger may give, then bind success.
 async fn pair(
-    addr: prime_ble::Address,
+    link: &Link,
     user_id: &str,
     send: &(impl Fn(ChargerEvent) + Send),
 ) -> Result<(), prime_ble::Error> {
@@ -718,7 +801,7 @@ async fn pair(
         tolerate_identity_refusal: true,
         ..ConnectOptions::default()
     };
-    let mut s = establish(addr, user_id, &opts, send).await?;
+    let mut s = establish(link, user_id, &opts, send).await?;
     let r = s
         .request(
             FUNCTION_TELEMETRY,
@@ -860,10 +943,11 @@ const TRAVEL_READBACK: Duration = Duration::from_secs(2);
 /// with 0x04 even when it applies it, and travel mode reads status instead.
 async fn send_write(
     s: &Session,
+    support: SupportLevel,
     w: &Write,
     written: &mut BTreeMap<u16, Option<&'static str>>,
 ) -> Result<(), prime_ble::Error> {
-    if !app_sends(w) {
+    if !app_sends(support, w) {
         return Ok(());
     }
     let report = (!matches!(w, Write::CustomPower(_))).then(|| w.setting());
@@ -873,7 +957,7 @@ async fn send_write(
 }
 
 async fn run_session(
-    addr: prime_ble::Address,
+    link: Link,
     user_id: String,
     pairing: bool,
     setup: DetectSetup,
@@ -883,13 +967,13 @@ async fn run_session(
 ) {
     if pairing {
         send(ChargerEvent::Pairing);
-        if let Err(e) = pair(addr, &user_id, &send).await {
+        if let Err(e) = pair(&link, &user_id, &send).await {
             send(ChargerEvent::Ended(end_reason(&e)));
             return;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    let mut s = match establish(addr, &user_id, &ConnectOptions::default(), &send).await {
+    let mut s = match establish(&link, &user_id, &ConnectOptions::default(), &send).await {
         Ok(s) => s,
         Err(e) => {
             send(ChargerEvent::Ended(end_reason(&e)));
@@ -899,7 +983,11 @@ async fn run_session(
     send(ChargerEvent::Connected {
         serial: s.info().serial.clone(),
     });
-    let key = s.info().serial.clone().unwrap_or_else(|| addr.to_string());
+    let key = s
+        .info()
+        .serial
+        .clone()
+        .unwrap_or_else(|| link.addr.to_string());
     let mut detection = Detection::new(setup, key.clone());
     let saved = store::load_saved_profiles(&travel_setup.dir).remove(&key);
     let mut travel = Controller::new(travel_setup.config, saved);
@@ -917,7 +1005,7 @@ async fn run_session(
             loop {
                 match rx.try_recv() {
                     Ok(SessCmd::Write(w)) => {
-                        send_write(&s, &w, &mut written).await?;
+                        send_write(&s, link.support, &w, &mut written).await?;
                     }
                     Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
                     Ok(SessCmd::Travel(c)) => travel.set_config(c),
@@ -932,7 +1020,7 @@ async fn run_session(
             // Travel mode: at most one write at a time, confirmed from status.
             match travel.step(&status, detection.port, std::time::Instant::now()) {
                 Some(travel::Action::Write(w)) => {
-                    send_write(&s, &w, &mut written).await?;
+                    send_write(&s, link.support, &w, &mut written).await?;
                     last_readback = Instant::now();
                 }
                 Some(travel::Action::Persist(p)) => {
@@ -1077,6 +1165,84 @@ mod tests {
         }
     }
 
+    const S: SupportLevel = SupportLevel::Supported;
+
+    fn every_write() -> Vec<Write> {
+        use prime_proto::requests::Brightness;
+        use prime_proto::settings::{ChargingMode, CustomPower, Orientation, Port, ScreenOffTime};
+        vec![
+            Write::Brightness(Brightness::new(40).unwrap()),
+            Write::PortSwitch {
+                port: Port::new(2).unwrap(),
+                on: false,
+            },
+            Write::ChargingMode(ChargingMode::Standard),
+            Write::ChargingMode(ChargingMode::Intelligent),
+            Write::ScreenOff(ScreenOffTime::Min30),
+            Write::Orientation(Orientation::Left),
+            Write::AutoRotate(true),
+            Write::CustomPower(CustomPower::new(2, [45, 20, 0]).unwrap()),
+        ]
+    }
+
+    /// No write reaches a model that is not `Supported`: `app_sends`
+    /// refuses it, the read-only allowlist has no write opcode (nor bind
+    /// success), and a detect-only model gets no allowlist at all.
+    #[test]
+    fn untested_models_get_no_write() {
+        for level in [SupportLevel::ReadOnlyUntested, SupportLevel::DetectOnly] {
+            for w in every_write() {
+                assert!(!app_sends(level, &w), "{level:?} {w:?}");
+            }
+        }
+        assert!(allowlist_for(SupportLevel::DetectOnly).is_none());
+        let ro = allowlist_for(SupportLevel::ReadOnlyUntested).unwrap();
+        assert_eq!(ro.entries().count(), 8, "handshake + read all info");
+        for w in every_write() {
+            for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                let frame = Frame::request(f, w.opcode(), w.body(1), true);
+                assert!(ro.check(&frame).is_err(), "{w:?} fn {f:#04x}");
+            }
+        }
+        for op in [BIND_SUCCESS, 0x0201, 0x0220, 0x0221, 0x0063, 0x0064, 0x0089] {
+            for f in [0x01, FUNCTION_TELEMETRY] {
+                assert!(ro.check(&Frame::request(f, op, vec![1], true)).is_err());
+            }
+        }
+        assert!(ro
+            .check(&Frame::request(
+                FUNCTION_TELEMETRY,
+                GET_ALL_INFO,
+                vec![1],
+                true
+            ))
+            .is_ok());
+        // Every model in the registry but the A2687 is refused everything.
+        for m in prime_proto::models::MODELS {
+            let level = support_of(Some(m.code));
+            for w in every_write() {
+                assert_eq!(app_sends(level, &w), m.code == "A2687", "{} {w:?}", m.code);
+            }
+        }
+    }
+
+    #[test]
+    fn only_supported_models_are_connected_to() {
+        assert_eq!(connect_refusal(Some("A2687")), None);
+        assert_eq!(connect_refusal(Some("a2687")), None);
+        for code in ["A2345", "A91B2", "A1340", "A120J", "A25X7", "A1903"] {
+            let why = connect_refusal(Some(code)).unwrap();
+            assert!(
+                why.contains(code) && why.contains("not supported yet"),
+                "{why}"
+            );
+        }
+        assert!(connect_refusal(None).unwrap().contains("not recognised"));
+        assert!(connect_refusal(Some("A1722"))
+            .unwrap()
+            .contains("not recognised"));
+    }
+
     #[test]
     fn every_app_write_is_allowed() {
         use prime_proto::requests::Brightness;
@@ -1093,22 +1259,28 @@ mod tests {
             Write::AutoRotate(true),
         ];
         for w in writes {
-            assert!(app_sends(&w));
+            assert!(app_sends(S, &w));
             let f = Frame::request(FUNCTION_TELEMETRY, w.opcode(), w.body(1), true);
             assert!(ALLOWLIST.check(&f).is_ok(), "{w:?}");
         }
         // Travel mode's custom profile: mode 2 with valid limits only.
         let custom = Write::CustomPower(CustomPower::new(2, [45, 20, 0]).unwrap());
-        assert!(app_sends(&custom));
+        assert!(app_sends(S, &custom));
         let f = Frame::request(FUNCTION_TELEMETRY, custom.opcode(), custom.body(1), true);
         assert!(ALLOWLIST.check(&f).is_ok());
         let mode4 = Write::CustomPower(CustomPower::new(4, [45, 20, 0]).unwrap());
-        assert!(!app_sends(&mode4), "4 is not custom mode on the A2687");
+        assert!(!app_sends(S, &mode4), "4 is not custom mode on the A2687");
         let mut bad = CustomPower::new(2, [45, 20, 0]).unwrap();
         bad.watts = [150, 20, 0];
-        assert!(!app_sends(&Write::CustomPower(bad)), "over a port's 140 W");
+        assert!(
+            !app_sends(S, &Write::CustomPower(bad)),
+            "over a port's 140 W"
+        );
         bad.watts = [140, 15, 15];
-        assert!(!app_sends(&Write::CustomPower(bad)), "over 160 W in total");
+        assert!(
+            !app_sends(S, &Write::CustomPower(bad)),
+            "over 160 W in total"
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! view-model mapping and brightness syncing. Everything here is unit-tested.
 
 use prime_proto::a2687::{PortReading, Status, PORT_COUNT, PORT_NAMES};
+use prime_proto::models::{Model, SupportLevel};
 use prime_proto::settings::{ChargingMode, Choice, Orientation, ScreenOffTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,10 +18,23 @@ pub enum IdentityKind {
     Guest,
 }
 
-/// Models this version can talk to.
-pub fn is_supported_model(model: Option<&str>) -> bool {
-    matches!(model, Some("A2687") | Some("A120J"))
+/// How far the app supports a model code (from Anker's device list or the
+/// advert). An unknown or missing code is never connected to.
+pub fn support_of(model: Option<&str>) -> SupportLevel {
+    model
+        .and_then(Model::by_code)
+        .map_or(SupportLevel::DetectOnly, |m| m.support)
 }
+
+/// The marketing name of a known model code.
+fn model_name(model: Option<&str>) -> Option<String> {
+    model.and_then(Model::by_code).map(|m| m.name.to_string())
+}
+
+/// The model assumed for a guest-paired charger saved before the app told
+/// models apart. Pairing is offered only for supported models, and the
+/// versions that saved such entries spoke only the A2687 handshake.
+const LEGACY_PAIRED_MODEL: &str = "A2687";
 
 /// Normalise a Bluetooth address to `AA:BB:CC:DD:EE:FF`.
 pub fn normalize_mac(s: &str) -> Option<String> {
@@ -57,12 +71,15 @@ impl From<&anker_cloud::Device> for AccountDevice {
     }
 }
 
-/// A charger seen advertising service 0xFF09.
+/// A device seen advertising an Anker service (0xFF09 or 0x2215).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NearbyCharger {
     pub mac: String,
     /// The advertised name (the serial number on the A2687).
     pub name: Option<String>,
+    /// The model code the advert identifies; `None` when it names none
+    /// (most 0xFF09 devices: other Prime models, power stations).
+    pub model: Option<String>,
 }
 
 /// A charger paired in guest mode, as remembered on disk.
@@ -70,6 +87,10 @@ pub struct NearbyCharger {
 pub struct PairedCharger {
     pub mac: String,
     pub name: Option<String>,
+    /// The model code; missing in entries saved before models were told
+    /// apart (see [`LEGACY_PAIRED_MODEL`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Where a list entry came from.
@@ -93,7 +114,8 @@ pub struct ChargerEntry {
     pub mac: Option<String>,
     /// `None` when no scan has run.
     pub in_range: Option<bool>,
-    pub supported: bool,
+    /// From the model registry; an unknown model is `DetectOnly`.
+    pub support: SupportLevel,
 }
 
 impl ChargerEntry {
@@ -104,15 +126,19 @@ impl ChargerEntry {
         }
     }
 
+    /// Only a supported (tested) model is opened: the app has no read-only
+    /// view for untested models, and never connects to one.
     pub fn can_open(&self) -> bool {
-        self.supported && self.mac.is_some()
+        self.support == SupportLevel::Supported && self.mac.is_some()
     }
 
     /// The row's subtitle: every fact as text (read out by screen readers).
     pub fn subtitle(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(m) = &self.model {
-            parts.push(m.clone());
+        match &self.model {
+            Some(m) => parts.push(m.clone()),
+            None if self.source == Source::Nearby => parts.push("Model not recognised".into()),
+            None => {}
         }
         if let Some(s) = &self.serial {
             parts.push(format!("Serial {s}"));
@@ -124,8 +150,8 @@ impl ChargerEntry {
             parts.push(format!("Bluetooth {m}"));
         }
         let mut line = parts.join(" · ");
-        let state = if !self.supported {
-            Some("Not supported yet")
+        let state = if self.support != SupportLevel::Supported {
+            Some(self.support.label())
         } else if self.mac.is_none() {
             Some("No Bluetooth address known")
         } else {
@@ -178,6 +204,7 @@ pub fn merge_entries(
             name: d
                 .name
                 .clone()
+                .or_else(|| model_name(d.model.as_deref()))
                 .or_else(|| d.model.clone())
                 .unwrap_or_else(|| d.sn.clone()),
             model: d.model.clone(),
@@ -185,43 +212,56 @@ pub fn merge_entries(
             firmware: d.firmware.clone(),
             mac,
             in_range,
-            supported: is_supported_model(d.model.as_deref()),
+            support: support_of(d.model.as_deref()),
         });
     }
     for p in paired {
         if !used.insert(p.mac.clone()) {
             continue;
         }
+        let model = p
+            .model
+            .clone()
+            .unwrap_or_else(|| LEGACY_PAIRED_MODEL.into());
         out.push(ChargerEntry {
             source: Source::GuestPaired,
-            name: p
-                .name
-                .clone()
+            name: model_name(Some(&model))
+                .or_else(|| p.name.clone())
                 .unwrap_or_else(|| "Anker Prime charger".into()),
-            model: None,
+            support: support_of(Some(&model)),
+            model: Some(model),
             serial: p.name.clone(),
             firmware: None,
             mac: Some(p.mac.clone()),
             in_range: nearby.map(|_| seen.contains(p.mac.as_str())),
-            supported: true,
         });
     }
     for n in nearby.unwrap_or(&[]) {
         if !used.insert(n.mac.clone()) {
             continue;
         }
+        // An advert that names no model is never taken for a charger the
+        // app supports: 0xFF09 is shared by every 8c85 model and by other
+        // Anker products. Its name is shown as it is.
+        let (name, serial) = match model_name(n.model.as_deref()) {
+            Some(m) => (m, n.name.clone()),
+            None => (
+                n.name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Anker device".into()),
+                None,
+            ),
+        };
         out.push(ChargerEntry {
             source: Source::Nearby,
-            name: n
-                .name
-                .clone()
-                .unwrap_or_else(|| "Anker Prime charger".into()),
-            model: None,
-            serial: n.name.clone(),
+            name,
+            model: n.model.clone(),
+            serial,
             firmware: None,
             mac: Some(n.mac.clone()),
             in_range: Some(true),
-            supported: true,
+            support: support_of(n.model.as_deref()),
         });
     }
     out
@@ -726,21 +766,25 @@ mod tests {
             PairedCharger {
                 mac: "22:22:22:22:22:22".into(),
                 name: Some("AQLDJW1".into()),
+                model: None,
             },
             // also in the account: shown once, as an account charger
             PairedCharger {
                 mac: "A1:B2:C3:D4:E5:F6".into(),
                 name: None,
+                model: Some("A2687".into()),
             },
         ];
         let nearby = vec![
             NearbyCharger {
                 mac: "A1:B2:C3:D4:E5:F6".into(),
                 name: Some("AQLDJW0".into()),
+                model: Some("A2687".into()),
             },
             NearbyCharger {
                 mac: "33:33:33:33:33:33".into(),
                 name: Some("AQLDJW3".into()),
+                model: Some("A2687".into()),
             },
         ];
         let e = merge_entries(&account, &paired, Some(&nearby));
@@ -750,14 +794,20 @@ mod tests {
         assert!(e[0].can_open());
         assert!(e[0].subtitle().contains("In Bluetooth range"));
         assert!(e[0].subtitle().contains("Firmware v1.6.1.0"));
-        assert!(!e[1].supported);
+        assert_eq!(e[1].support, SupportLevel::DetectOnly);
+        assert!(!e[1].can_open(), "the A1340 is untested");
         assert!(e[1].subtitle().contains("Not supported yet"));
         assert!(!e[2].can_open(), "no MAC");
         assert_eq!(e[3].source, Source::GuestPaired);
         assert_eq!(e[3].in_range, Some(false));
         assert_eq!(e[3].identity(), IdentityKind::Guest);
+        assert_eq!(e[3].model.as_deref(), Some("A2687"), "legacy entry");
+        assert!(e[3].can_open());
         assert_eq!(e[4].source, Source::Nearby);
+        assert_eq!(e[4].name, "Anker Prime Charger (160W)");
+        assert_eq!(e[4].serial.as_deref(), Some("AQLDJW3"));
         assert!(e[4].subtitle().contains("not paired"));
+        assert!(e[4].can_open());
         // without a scan, range is unknown
         let e = merge_entries(&account, &[], None);
         assert_eq!(e[0].in_range, None);
@@ -770,11 +820,72 @@ mod tests {
         let nearby = vec![NearbyCharger {
             mac: "F6:E5:D4:C3:B2:A1".into(),
             name: None,
+            model: None,
         }];
         let e = merge_entries(&account, &[], Some(&nearby));
         assert_eq!(e.len(), 1, "the reversed address is the same charger");
         assert_eq!(e[0].mac.as_deref(), Some("F6:E5:D4:C3:B2:A1"));
         assert_eq!(e[0].in_range, Some(true));
+        assert!(e[0].can_open(), "the account names the model");
+    }
+
+    /// Other models are listed with their name and model, and never opened.
+    #[test]
+    fn other_models_are_listed_not_opened() {
+        let near = |mac: &str, name: Option<&str>, model: Option<&str>| NearbyCharger {
+            mac: mac.into(),
+            name: name.map(String::from),
+            model: model.map(String::from),
+        };
+        let nearby = vec![
+            near("44:44:44:44:44:44", None, Some("A1340")),
+            near("55:55:55:55:55:55", Some("Charging"), None),
+            near("66:66:66:66:66:66", None, None),
+        ];
+        let account = vec![
+            dev("A2345", Some("777777777777")),
+            dev("A91B2", Some("888888888888")),
+            dev("A120J", Some("999999999999")),
+            dev("A1722", Some("AAAAAAAAAAAA")),
+        ];
+        let e = merge_entries(&account, &[], Some(&nearby));
+        assert_eq!(e.len(), 7);
+        for x in &e {
+            assert_eq!(x.support, SupportLevel::DetectOnly, "{x:?}");
+            assert!(!x.can_open(), "{x:?}");
+            assert!(x.subtitle().contains("Not supported yet"), "{x:?}");
+        }
+        // account names win; a model without one gets its marketing name
+        let unnamed = AccountDevice {
+            name: None,
+            ..dev("A2345", None)
+        };
+        let e2 = merge_entries(&[unnamed], &[], None);
+        assert_eq!(e2[0].name, "Anker Prime Charger (250W)");
+        assert_eq!(e2[0].model.as_deref(), Some("A2345"));
+        // an unknown account model is shown by its code
+        let odd = AccountDevice {
+            name: None,
+            ..dev("A1722", None)
+        };
+        assert_eq!(merge_entries(&[odd], &[], None)[0].name, "A1722");
+        // nearby: the A1340 by its advert; others by the name they advertise
+        assert_eq!(e[4].name, "Anker Prime Power Bank (27,650mAh, 250W)");
+        assert_eq!(e[4].model.as_deref(), Some("A1340"));
+        assert_eq!(e[5].name, "Charging");
+        assert_eq!(e[5].serial, None);
+        assert!(e[5].subtitle().starts_with("Model not recognised"));
+        assert_eq!(e[6].name, "Anker device");
+        // a paired entry that names another model is not opened either
+        let paired = [PairedCharger {
+            mac: "12:12:12:12:12:12".into(),
+            name: None,
+            model: Some("A2345".into()),
+        }];
+        let p = merge_entries(&[], &paired, None);
+        assert!(!p[0].can_open());
+        assert_eq!(support_of(None), SupportLevel::DetectOnly);
+        assert_eq!(support_of(Some("a2687")), SupportLevel::Supported);
     }
 
     #[test]

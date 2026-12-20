@@ -251,15 +251,19 @@ impl AppState {
         }
     }
 
-    pub fn add_paired(&mut self, mac: &str, name: Option<String>) {
+    pub fn add_paired(&mut self, mac: &str, name: Option<String>, model: Option<String>) {
         if let Some(p) = self.paired.iter_mut().find(|p| p.mac == mac) {
             if name.is_some() {
                 p.name = name;
+            }
+            if model.is_some() {
+                p.model = model;
             }
         } else {
             self.paired.push(PairedCharger {
                 mac: mac.to_string(),
                 name,
+                model,
             });
         }
     }
@@ -369,10 +373,11 @@ mod tests {
             guest_enabled: true,
             ..Default::default()
         };
-        s.add_paired("22:22:22:22:22:22", Some("AQLDJW1".into()));
-        s.add_paired("22:22:22:22:22:22", None);
+        s.add_paired("22:22:22:22:22:22", Some("AQLDJW1".into()), None);
+        s.add_paired("22:22:22:22:22:22", None, Some("A2687".into()));
         assert_eq!(s.paired.len(), 1);
         assert_eq!(s.paired[0].name.as_deref(), Some("AQLDJW1"));
+        assert_eq!(s.paired[0].model.as_deref(), Some("A2687"));
         s.this_computer.insert(
             "AQLDJW1".into(),
             CachedPort {
@@ -403,6 +408,15 @@ mod tests {
         assert!(!s.prefs.detect_this_computer && s.prefs.show_history);
         assert_eq!(s.travel, TravelPrefs::default(), "off, 45 of 65 W");
         assert_eq!(s.travel.config().limits, TravelLimits::default());
+        // a paired charger saved before models were told apart has no model
+        fs::write(
+            dir.join("state.json"),
+            br#"{"paired": [{"mac": "22:22:22:22:22:22", "name": "AQLDJW1"}]}"#,
+        )
+        .unwrap();
+        let s = load_state(&dir);
+        assert_eq!(s.paired[0].model, None);
+        assert_eq!(s.paired[0].name.as_deref(), Some("AQLDJW1"));
     }
 
     #[test]

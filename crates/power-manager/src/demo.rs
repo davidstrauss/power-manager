@@ -404,6 +404,7 @@ impl Demo {
                 self.emit(Event::Nearby(Ok(vec![NearbyCharger {
                     mac: MAC.into(),
                     name: Some(SERIAL.into()),
+                    model: Some(MODEL.into()),
                 }])));
                 self.emit(Event::RefreshFinished);
             }
@@ -417,7 +418,8 @@ impl Demo {
                 self.start_session(session, allowed);
             }
             Cmd::Pair { session, mac, .. } => {
-                self.state.add_paired(&mac, Some(SERIAL.into()));
+                self.state
+                    .add_paired(&mac, Some(SERIAL.into()), Some(MODEL.into()));
                 self.state_changed();
                 self.start_session(session, true);
             }
