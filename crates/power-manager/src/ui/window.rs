@@ -1,9 +1,11 @@
 //! The main window: welcome page, charger list and charger page.
 
+use super::history_chart::HistoryChart;
 use super::port_group::PortGroup;
 use super::sign_in::SignInDialog;
 use crate::backend::{ChargerEvent, Cmd, Event};
 use crate::config::{APP_ID, APP_NAME};
+use crate::history::{self, History, Sample, SERIES};
 use crate::model::{
     charger_view, merge_entries, port_off_needs_confirmation, refused_message, start_page,
     AccountDevice, ChargerEntry, ChoiceView, ConnInput, ConnState, EndReason, IdentityKind,
@@ -17,6 +19,8 @@ use prime_proto::a2687::{Status, PORT_NAMES};
 use prime_proto::requests::Brightness;
 use prime_proto::settings::{ChargingMode, Choice, Orientation, Port, ScreenOffTime, Write};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -78,6 +82,10 @@ fn set_items(row: &adw::ComboRow, items: &[String]) {
 /// How long the brightness control must rest before the value is sent.
 const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
 
+/// How often the history summary (visible and spoken) is refreshed: rarely
+/// enough not to flood a screen reader.
+const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
+
 mod imp {
     use super::*;
 
@@ -134,6 +142,12 @@ mod imp {
         pub port2: TemplateChild<PortGroup>,
         #[template_child]
         pub port3: TemplateChild<PortGroup>,
+        #[template_child]
+        pub history_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub history_chart: TemplateChild<HistoryChart>,
+        #[template_child]
+        pub history_pref_row: TemplateChild<adw::SwitchRow>,
 
         pub cmd: OnceCell<mpsc::UnboundedSender<Cmd>>,
         pub account: RefCell<Option<AccountSummary>>,
@@ -157,6 +171,17 @@ mod imp {
         pub debounce: RefCell<Option<glib::SourceId>>,
         /// Set while the code (not the user) changes a control.
         pub updating: Cell<bool>,
+
+        /// Power history per charger (by Bluetooth address), this run only.
+        pub histories: RefCell<HashMap<String, Rc<RefCell<History>>>>,
+        /// The open charger's history.
+        pub history: RefCell<Option<Rc<RefCell<History>>>>,
+        /// The summary rows under the chart: the ports, then the total.
+        pub summary_rows: RefCell<Vec<adw::ActionRow>>,
+        /// When the summary was last refreshed.
+        pub summary_at: Cell<Option<Instant>>,
+        /// The last summary had no readings.
+        pub summary_empty: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -167,6 +192,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             PortGroup::ensure_type();
+            HistoryChart::ensure_type();
             klass.bind_template();
         }
 
@@ -289,6 +315,8 @@ impl Window {
             }
         });
 
+        self.setup_history();
+
         let (tx, rx) = crate::backend::spawn();
         let _ = imp.cmd.set(tx);
         let w = self.downgrade();
@@ -303,6 +331,116 @@ impl Window {
         self.send(Cmd::Restore);
         self.update_actions();
         self.update_charger_page();
+    }
+
+    fn setup_history(&self) {
+        let imp = self.imp();
+        let rows: Vec<adw::ActionRow> = history::labels(None)
+            .iter()
+            .map(|title| {
+                let row = adw::ActionRow::builder()
+                    .title(title.as_str())
+                    .subtitle("No reading")
+                    .subtitle_lines(0)
+                    .use_markup(false)
+                    .build();
+                imp.history_group.add(&row);
+                row
+            })
+            .collect();
+        imp.summary_rows.replace(rows);
+
+        let w = self.downgrade();
+        imp.history_pref_row.connect_active_notify(move |row| {
+            if let Some(w) = w.upgrade() {
+                w.apply_show_history(row.is_active());
+                if !w.imp().updating.get() {
+                    w.send(Cmd::SetShowHistory(row.is_active()));
+                }
+            }
+        });
+
+        // Catch up on drawing once the window is shown again.
+        self.connect_suspended_notify(|w| {
+            if !w.is_suspended() {
+                w.imp().history_chart.resume();
+            }
+        });
+        self.connect_visible_notify(|w| {
+            if w.is_visible() {
+                w.imp().history_chart.resume();
+            }
+        });
+    }
+
+    fn apply_show_history(&self, on: bool) {
+        let imp = self.imp();
+        imp.history_group.set_visible(on);
+        if on {
+            self.update_history_summary(true);
+            imp.history_chart.resume();
+        }
+    }
+
+    /// Show the open charger's history in the chart and the summary.
+    fn select_history(&self, key: Option<&str>) {
+        let imp = self.imp();
+        let h = key.map(|k| {
+            imp.histories
+                .borrow_mut()
+                .entry(k.to_string())
+                .or_insert_with(|| Rc::new(RefCell::new(History::new())))
+                .clone()
+        });
+        imp.history.replace(h.clone());
+        imp.history_chart.set_history(h);
+        imp.history_chart
+            .set_labels(history::labels(imp.this_computer.get()));
+        self.update_history_summary(true);
+    }
+
+    fn record_history(&self, s: &Status) {
+        let imp = self.imp();
+        let Some(h) = imp.history.borrow().clone() else {
+            return;
+        };
+        h.borrow_mut().push(Sample::from_status(Instant::now(), s));
+        imp.history_chart.data_changed();
+        // The first reading replaces "No readings yet" at once.
+        self.update_history_summary(imp.summary_empty.get());
+    }
+
+    /// Refresh the visible summary and the chart's accessible description,
+    /// at most every [`SUMMARY_INTERVAL`] unless `force`.
+    fn update_history_summary(&self, force: bool) {
+        let imp = self.imp();
+        let now = Instant::now();
+        if !force
+            && imp
+                .summary_at
+                .get()
+                .is_some_and(|t| now.duration_since(t) < SUMMARY_INTERVAL)
+        {
+            return;
+        }
+        imp.summary_at.set(Some(now));
+        let labels: [String; SERIES] = history::labels(imp.this_computer.get());
+        let summary = imp
+            .history
+            .borrow()
+            .as_ref()
+            .map(|h| h.borrow().summary(now))
+            .unwrap_or_else(|| History::new().summary(now));
+        imp.summary_empty.set(summary.empty);
+        imp.history_chart
+            .update_property(&[gtk::accessible::Property::Description(
+                &summary.text(&labels),
+            )]);
+        for (row, r) in imp.summary_rows.borrow().iter().zip(summary.rows(&labels)) {
+            row.set_title(&r.title);
+            row.set_subtitle(&r.subtitle);
+            row.update_property(&[gtk::accessible::Property::Description(&r.spoken)]);
+        }
     }
 
     fn setup_actions(&self) {
@@ -429,7 +567,9 @@ impl Window {
         let imp = self.imp();
         imp.updating.set(true);
         imp.detect_row.set_active(s.prefs.detect_this_computer);
+        imp.history_pref_row.set_active(s.prefs.show_history);
         imp.updating.set(false);
+        self.apply_show_history(s.prefs.show_history);
         imp.state.replace(s);
         self.rebuild_list();
     }
@@ -576,6 +716,7 @@ impl Window {
         imp.identity.set(Some(e.identity()));
         imp.this_computer.set(None);
         imp.was_live.set(false);
+        self.select_history(e.mac.as_deref());
         imp.current.replace(Some(e));
         if imp.nav.visible_page().and_then(|p| p.tag()).as_deref() != Some("charger") {
             imp.nav.push_by_tag("charger");
@@ -667,6 +808,7 @@ impl Window {
         self.send(Cmd::Disconnect);
         imp.current.replace(None);
         imp.conn.replace(None);
+        self.select_history(None);
         self.reset_live();
         self.update_charger_page();
     }
@@ -698,11 +840,14 @@ impl Window {
                 self.set_conn(ConnInput::Connected);
             }
             ChargerEvent::Status(s) => {
+                self.record_history(&s);
                 imp.status.replace(Some(*s));
                 self.show_status();
             }
             ChargerEvent::ThisComputer(v) => {
                 imp.this_computer.set(v);
+                imp.history_chart.set_labels(history::labels(v));
+                self.update_history_summary(true);
                 self.show_status();
             }
             ChargerEvent::WriteAck { setting, ok } => {

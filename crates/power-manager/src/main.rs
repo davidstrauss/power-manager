@@ -2,6 +2,7 @@
 
 mod backend;
 mod config;
+mod history;
 mod model;
 mod store;
 mod this_computer;

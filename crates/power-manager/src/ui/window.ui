@@ -182,6 +182,14 @@
                                 <property name="active">True</property>
                               </object>
                             </child>
+                            <child>
+                              <object class="AdwSwitchRow" id="history_pref_row">
+                                <property name="title">Show _Power History</property>
+                                <property name="use-underline">True</property>
+                                <property name="subtitle">A graph of each port's power over the last 10 minutes on the charger page, with a summary</property>
+                                <property name="active">True</property>
+                              </object>
+                            </child>
                           </object>
                         </child>
                       </object>
@@ -365,6 +373,27 @@
                                 </child>
                                 <child>
                                   <object class="PmPortGroup" id="port3"/>
+                                </child>
+                                <child>
+                                  <object class="AdwPreferencesGroup" id="history_group">
+                                    <property name="title">Power History</property>
+                                    <property name="description">Watts per port over the last 10 minutes. The summary updates every 10 seconds.</property>
+                                    <child>
+                                      <object class="GtkListBoxRow">
+                                        <property name="activatable">False</property>
+                                        <property name="selectable">False</property>
+                                        <property name="focusable">False</property>
+                                        <property name="child">
+                                          <object class="PmHistoryChart" id="history_chart">
+                                            <property name="margin-start">12</property>
+                                            <property name="margin-end">12</property>
+                                            <property name="margin-top">12</property>
+                                            <property name="margin-bottom">10</property>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                  </object>
                                 </child>
                               </object>
                             </property>

@@ -44,7 +44,7 @@ In order:
      - the custom-profile write from item 1, confirmed on hardware (the mode value is 2 or 4; sources disagree);
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
      - the Background portal.
-3. **Port history:** a short graph of per-port power on the charger page.
+3. **Port history** *(built; awaiting a look in the app)*: a short graph of per-port power on the charger page.
 4. **Firmware check without sign-in** *(built in `c95788c`: Anker accepts guest checks but returned empty answers for the A2687; awaiting a guest-versus-signed-in comparison)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
 5. **Firmware updates:**
    - check and download through `anker-cloud`; sign-in is required unless item 4 finds a way around it;

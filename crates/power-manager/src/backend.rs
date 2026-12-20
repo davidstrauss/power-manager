@@ -97,6 +97,7 @@ pub enum Cmd {
     /// Change one setting on the connected charger.
     Write(Write),
     SetDetectThisComputer(bool),
+    SetShowHistory(bool),
     /// From a session: a confirmed "this computer" port for a charger.
     RememberThisComputer {
         key: String,
@@ -339,6 +340,10 @@ impl Backend {
                 if let Some(r) = &self.session {
                     let _ = r.tx.send(SessCmd::Detect(on));
                 }
+            }
+            Cmd::SetShowHistory(on) => {
+                self.state.prefs.show_history = on;
+                self.save_state();
             }
             Cmd::RememberThisComputer { key, port } => {
                 if self.state.this_computer.get(&key) != Some(&port) {

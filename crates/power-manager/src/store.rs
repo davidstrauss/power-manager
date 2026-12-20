@@ -178,15 +178,19 @@ pub async fn guest_id() -> Result<String, String> {
 // Non-secret state
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Prefs {
     /// Work out which port powers this computer.
     pub detect_this_computer: bool,
+    /// Show the power history chart on the charger page.
+    pub show_history: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             detect_this_computer: true,
+            show_history: true,
         }
     }
 }
@@ -312,6 +316,15 @@ mod tests {
         .unwrap();
         let s = load_state(&dir);
         assert!(s.guest_enabled && s.prefs.detect_this_computer);
+        assert!(s.prefs.show_history, "on by default");
+        // a state file from before the history preference keeps its prefs
+        fs::write(
+            dir.join("state.json"),
+            br#"{"prefs": {"detect_this_computer": false}}"#,
+        )
+        .unwrap();
+        let s = load_state(&dir);
+        assert!(!s.prefs.detect_this_computer && s.prefs.show_history);
     }
 
     #[test]
