@@ -23,6 +23,9 @@ serde_json = "1"
 dbus = "0.9"
 # The built-in airplane SSID list.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# The Background portal, to keep watching for airplane Wi-Fi with the window
+# closed (already in the tree through oo7's secret portal).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "background"] }
 
 [dev-dependencies]
 tempfile = "3"

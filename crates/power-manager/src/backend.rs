@@ -6,7 +6,7 @@ use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
 };
-use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort};
+use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort, TravelCharger};
 use crate::this_computer::{self, Action, Detector, Sample};
 use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
 use anker_cloud::{AnkerClient, ClientInfo, Region};
@@ -181,6 +181,19 @@ pub enum Cmd {
         key: String,
         port: CachedPort,
     },
+    /// The window was hidden (closed while running in the background) or
+    /// shown again. While hidden, a charger session stays open only until
+    /// travel mode has nothing left to write or confirm.
+    SetHidden(bool),
+    /// The "Run in Background" preference: asks the Background portal for
+    /// permission and autostart (on), or drops autostart (off).
+    SetRunInBackground(bool),
+    /// The Background portal's answer; `switched_on`: the user just turned
+    /// the preference on (rather than the app checking it at start).
+    BackgroundAnswered {
+        switched_on: bool,
+        result: Result<(), String>,
+    },
 }
 
 #[derive(Debug)]
@@ -212,6 +225,11 @@ pub enum Event {
     TravelAutoOff(String),
     /// An airplane network is around: offer travel mode.
     TravelOffer(String),
+    /// What the Background portal answered: allowed, or why not.
+    Background(Result<(), String>),
+    /// Travel mode could not be put on (or taken off) the charger while the
+    /// window was closed.
+    BackgroundTravelProblem(String),
     /// About the session with id `session` (older sessions' events are stale).
     Charger {
         session: u64,
@@ -278,6 +296,8 @@ enum SessCmd {
     Write(Write),
     Detect(bool),
     Travel(TravelConfig),
+    /// The window is hidden: end the session once travel mode is settled.
+    Hidden(bool),
     Close,
 }
 
@@ -286,7 +306,21 @@ struct Running {
     task: JoinHandle<()>,
     /// The connected model's support level; writes need `Supported`.
     support: SupportLevel,
+    /// Opened by the backend for travel mode with the window closed, not
+    /// by the charger page.
+    background: bool,
 }
+
+/// The session id of sessions the backend opens itself with the window
+/// closed; the window never uses it, so it ignores their events.
+const BACKGROUND_SESSION: u64 = u64::MAX;
+
+/// The longest a session opened with the window closed may stay connected.
+const BACKGROUND_LIMIT: Duration = Duration::from_secs(120);
+
+/// Why the Background portal is asked for permission.
+const BACKGROUND_REASON: &str = "Power Manager keeps watching for airplane Wi-Fi with its window \
+                                 closed, and turns travel mode on the charger on or off.";
 
 /// What a session needs for "this computer" detection.
 struct DetectSetup {
@@ -318,6 +352,8 @@ struct Backend {
     wifi: Option<WifiScan>,
     /// The last Wi-Fi state sent to the UI.
     wifi_shown: Option<(Option<String>, Option<airplane::Kind>)>,
+    /// The window is hidden (the app runs in the background).
+    hidden: bool,
 }
 
 impl Backend {
@@ -336,19 +372,53 @@ impl Backend {
             watch: Watch::default(),
             wifi: None,
             wifi_shown: None,
+            hidden: false,
         }
     }
 
+    /// The charger session, if one is open.
+    fn open_session(&self) -> Option<&Running> {
+        self.session.as_ref().filter(|r| !r.task.is_finished())
+    }
+
     /// Send travel mode's settings to the charger session, if one is open.
-    fn travel_to_session(&self) {
-        if let Some(r) = &self.session {
+    /// With the window hidden and no session, connect to the charger opened
+    /// last just long enough to apply them (or put the user's setup back).
+    async fn travel_to_session(&mut self) {
+        if let Some(r) = self.open_session() {
             let _ = r.tx.send(SessCmd::Travel(self.state.travel.config()));
+        } else if self.hidden {
+            self.start_background_session().await;
+        }
+    }
+
+    /// Connect to the charger opened last, for travel mode only: the session
+    /// ends by itself once the limits are confirmed (or the user's own setup
+    /// is back), so no status session stays open with the window closed.
+    async fn start_background_session(&mut self) {
+        let Some(c) = self.state.travel.charger.clone() else {
+            self.emit(Event::BackgroundTravelProblem(
+                "Open the charger in Power Manager once, so travel mode knows which charger to \
+                 look after."
+                    .into(),
+            ));
+            return;
+        };
+        let id = match c.identity {
+            IdentityKind::Account => self.account.as_ref().map(|a| a.user_id.clone()),
+            IdentityKind::Guest => self.guest_id().await,
+        };
+        self.start_session(BACKGROUND_SESSION, c.mac, id, false, c.name, c.model)
+            .await;
+        if let Some(r) = self.session.as_mut() {
+            r.background = true;
+            let _ = r.tx.send(SessCmd::Hidden(true));
         }
     }
 
     /// Act on a Wi-Fi reading: turn travel mode on or off for an airplane
     /// network, or offer it.
-    fn on_wifi(&mut self, scan: WifiScan) {
+    async fn on_wifi(&mut self, scan: WifiScan) {
         let today = airplane::day(u64::from(now_secs()));
         let actions = self.watch.on_scan(
             &self.matcher,
@@ -393,7 +463,7 @@ impl Backend {
             }
         }
         self.save_state();
-        self.travel_to_session();
+        self.travel_to_session().await;
         for e in events {
             self.emit(e);
         }
@@ -401,12 +471,12 @@ impl Backend {
 
     /// The user's airplane networks changed: save them, and act on the
     /// Wi-Fi again with the new list.
-    fn set_airplane(&mut self, lists: UserLists) {
+    async fn set_airplane(&mut self, lists: UserLists) {
         self.state.airplane = lists;
         self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane);
         self.save_state();
         if let Some(scan) = self.wifi.clone() {
-            self.on_wifi(scan);
+            self.on_wifi(scan).await;
         }
     }
 
@@ -445,6 +515,12 @@ impl Backend {
                     account: self.account.as_ref().map(AccountSession::summary),
                     state: self.state.clone(),
                 });
+                if self.state.prefs.run_in_background {
+                    // Granted before: this answers at once, and confirms the
+                    // permission still holds. The preference stays on, so a
+                    // portal that is briefly unavailable changes nothing.
+                    self.ask_background(false);
+                }
             }
             Cmd::SignIn {
                 email,
@@ -516,6 +592,14 @@ impl Backend {
                     IdentityKind::Account => self.account.as_ref().map(|a| a.user_id.clone()),
                     IdentityKind::Guest => self.guest_id().await,
                 };
+                if connect_refusal(model.as_deref()).is_none() {
+                    self.remember_travel_charger(TravelCharger {
+                        mac: mac.clone(),
+                        identity,
+                        name: name.clone(),
+                        model: model.clone(),
+                    });
+                }
                 self.start_session(session, mac, id, false, name, model)
                     .await;
             }
@@ -525,6 +609,14 @@ impl Backend {
                 name,
                 model,
             } => {
+                if connect_refusal(model.as_deref()).is_none() {
+                    self.remember_travel_charger(TravelCharger {
+                        mac: mac.clone(),
+                        identity: IdentityKind::Guest,
+                        name: name.clone(),
+                        model: model.clone(),
+                    });
+                }
                 let id = self.guest_id().await;
                 self.start_session(session, mac, id, true, name, model)
                     .await;
@@ -562,21 +654,69 @@ impl Backend {
                 if changed {
                     self.save_state();
                 }
-                self.travel_to_session();
+                self.travel_to_session().await;
             }
-            Cmd::Wifi(scan) => self.on_wifi(scan),
+            Cmd::Wifi(scan) => self.on_wifi(scan).await,
             Cmd::MarkAirplane { ssid, on } => {
                 let mut lists = self.state.airplane.clone();
                 lists.mark(&ssid, on);
-                self.set_airplane(lists);
+                self.set_airplane(lists).await;
             }
-            Cmd::SetAirplaneNetworks(lists) => self.set_airplane(lists),
+            Cmd::SetAirplaneNetworks(lists) => self.set_airplane(lists).await,
             Cmd::RememberThisComputer { key, port } => {
                 if self.state.this_computer.get(&key) != Some(&port) {
                     self.state.this_computer.insert(key, port);
                     self.save_state();
                 }
             }
+            Cmd::SetHidden(hidden) => {
+                self.hidden = hidden;
+                // A background session ends by itself; the charger page's
+                // own session goes on (shown) or winds down (hidden).
+                if let Some(r) = self.open_session().filter(|r| !r.background) {
+                    let _ = r.tx.send(SessCmd::Hidden(hidden));
+                }
+            }
+            Cmd::SetRunInBackground(true) => self.ask_background(true),
+            Cmd::SetRunInBackground(false) => {
+                self.state.prefs.run_in_background = false;
+                self.save_state();
+                // Stop starting at login; nothing to tell the user.
+                tokio::spawn(request_background(false));
+            }
+            Cmd::BackgroundAnswered {
+                switched_on,
+                result,
+            } => {
+                if switched_on {
+                    self.state.prefs.run_in_background = result.is_ok();
+                    self.save_state();
+                }
+                self.emit(Event::Background(result));
+            }
+        }
+    }
+
+    /// Ask the Background portal on a task of its own (the user may take a
+    /// while to answer); the answer comes back as
+    /// [`Cmd::BackgroundAnswered`].
+    fn ask_background(&self, switched_on: bool) {
+        let own = self.own.clone();
+        tokio::spawn(async move {
+            let result = request_background(true).await;
+            let _ = own.send(Cmd::BackgroundAnswered {
+                switched_on,
+                result,
+            });
+        });
+    }
+
+    /// Remember the charger the user opened, for travel mode with the
+    /// window closed.
+    fn remember_travel_charger(&mut self, c: TravelCharger) {
+        if self.state.travel.charger.as_ref() != Some(&c) {
+            self.state.travel.charger = Some(c);
+            self.save_state();
         }
     }
 
@@ -614,7 +754,14 @@ impl Backend {
     ) {
         self.stop_session().await;
         let ev = self.ev.clone();
-        let send = move |event| {
+        let send = move |event: ChargerEvent| {
+            // The window ignores a background session's events; only what
+            // went wrong is passed on, for a notification.
+            if id == BACKGROUND_SESSION {
+                if let Some(why) = background_problem(&event) {
+                    let _ = ev.try_send(Event::BackgroundTravelProblem(why));
+                }
+            }
             let _ = ev.try_send(Event::Charger { session: id, event });
         };
         // Nothing, not even the handshake, goes to a model that is not
@@ -664,8 +811,70 @@ impl Backend {
             support,
         };
         let task = tokio::spawn(run_session(link, user_id, pair, detect, travel, rx, send));
-        self.session = Some(Running { tx, task, support });
+        self.session = Some(Running {
+            tx,
+            task,
+            support,
+            background: false,
+        });
     }
+}
+
+/// What to tell the user about a background session's event, if anything.
+fn background_problem(event: &ChargerEvent) -> Option<String> {
+    let why = match event {
+        ChargerEvent::Travel(v) => match &v.phase {
+            travel::Phase::Failed(why) => why.clone(),
+            _ => return None,
+        },
+        ChargerEvent::Ended(EndReason::Closed) => return None,
+        ChargerEvent::Ended(EndReason::OutOfRange) => {
+            "The charger was not found nearby. Travel mode is applied when Power Manager next \
+             connects to it."
+                .into()
+        }
+        ChargerEvent::Ended(EndReason::Refused) => {
+            "The charger did not accept this computer's ID. Open it in Power Manager to see why."
+                .into()
+        }
+        ChargerEvent::Ended(EndReason::Failed(why) | EndReason::Lost(why)) => why.clone(),
+        _ => return None,
+    };
+    Some(why)
+}
+
+/// Ask the Background portal to let the app run with its window closed and
+/// start it at login (`enable`), or to stop starting it at login.
+async fn request_background(enable: bool) -> Result<(), String> {
+    use ashpd::desktop::background::Background;
+    use ashpd::desktop::ResponseError;
+    let unavailable = |e: ashpd::Error| match e {
+        ashpd::Error::Response(ResponseError::Cancelled) => {
+            "Running in the background was not allowed, so closing the window quits Power \
+             Manager. It can be allowed in Settings, under Apps."
+                .to_string()
+        }
+        e => format!(
+            "Running in the background is not available here ({e}), so closing the window quits \
+             Power Manager."
+        ),
+    };
+    let answer = Background::request()
+        .reason(BACKGROUND_REASON)
+        .auto_start(enable)
+        .command(["power-manager", "--background"])
+        .dbus_activatable(false)
+        .send()
+        .await
+        .map_err(unavailable)?
+        .response()
+        .map_err(unavailable)?;
+    if enable && !answer.run_in_background() {
+        return Err(unavailable(ashpd::Error::Response(
+            ResponseError::Cancelled,
+        )));
+    }
+    Ok(())
 }
 
 async fn account_devices(a: &AccountSession) -> Result<Vec<AccountDevice>, String> {
@@ -1013,6 +1222,8 @@ async fn run_session(
         // The write last sent per opcode, to name it in its ack (`None`: the
         // ack is not reported, because status decides).
         let mut written: BTreeMap<u16, Option<&'static str>> = BTreeMap::new();
+        // Since when the window has been hidden, if it is.
+        let mut hidden_since: Option<Instant> = None;
         loop {
             loop {
                 match rx.try_recv() {
@@ -1021,6 +1232,7 @@ async fn run_session(
                     }
                     Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
                     Ok(SessCmd::Travel(c)) => travel.set_config(c),
+                    Ok(SessCmd::Hidden(h)) => hidden_since = h.then(Instant::now),
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
                         return Ok(EndReason::Closed)
                     }
@@ -1051,6 +1263,20 @@ async fn run_session(
             if travel_shown.as_ref() != Some(&v) {
                 send(ChargerEvent::Travel(v.clone()));
                 travel_shown = Some(v);
+            }
+            // With the window hidden, stay connected only while travel mode
+            // still has something to write or confirm.
+            if let Some(since) = hidden_since {
+                if travel.phase().settled() {
+                    return Ok(EndReason::Closed);
+                }
+                if since.elapsed() > BACKGROUND_LIMIT {
+                    return Ok(EndReason::Lost(
+                        "Travel mode could not finish with the charger in time; it tries again \
+                         the next time it connects."
+                            .into(),
+                    ));
+                }
             }
             // While a travel write waits for confirmation, read status back
             // every few seconds in case no push carries the fields.

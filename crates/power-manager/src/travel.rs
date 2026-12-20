@@ -219,6 +219,15 @@ impl Phase {
             Phase::Failed(why) => why.clone(),
         }
     }
+
+    /// Nothing more to write or confirm: a session kept open only for
+    /// travel mode (with the window closed) can disconnect.
+    pub fn settled(&self) -> bool {
+        matches!(
+            self,
+            Phase::Off | Phase::NothingToLimit | Phase::Applied | Phase::Failed(_)
+        )
+    }
 }
 
 /// What the charger page shows about travel mode on the connected charger.
@@ -616,6 +625,26 @@ mod tests {
         assert_eq!(limits(15, 5).normalized(), limits(15, 15));
         assert_eq!(TravelLimits::max_laptop_w(65), 65);
         assert_eq!(TravelLimits::max_laptop_w(160), 140);
+    }
+
+    #[test]
+    fn a_hidden_session_waits_for_writes_to_settle() {
+        for p in [
+            Phase::Off,
+            Phase::NothingToLimit,
+            Phase::Applied,
+            Phase::Failed("x".into()),
+        ] {
+            assert!(p.settled(), "{p:?}");
+        }
+        for p in [
+            Phase::Waiting,
+            Phase::Pending,
+            Phase::Writing,
+            Phase::Restoring,
+        ] {
+            assert!(!p.settled(), "{p:?}");
+        }
     }
 
     #[test]

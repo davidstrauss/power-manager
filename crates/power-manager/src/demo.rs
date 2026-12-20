@@ -488,6 +488,16 @@ impl Demo {
                 self.airplane_changed();
             }
             Cmd::RememberThisComputer { .. } => {}
+            // The demo never runs hidden (the window does not hide in demo
+            // mode) and asks no portal.
+            Cmd::SetHidden(_) | Cmd::BackgroundAnswered { .. } => {}
+            Cmd::SetRunInBackground(on) => {
+                self.state.prefs.run_in_background = on;
+                self.state_changed();
+                if on {
+                    self.emit(Event::Background(Ok(())));
+                }
+            }
         }
     }
 

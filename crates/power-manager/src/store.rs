@@ -8,7 +8,7 @@
 
 use crate::airplane::UserLists;
 use crate::config::{APP_ID, CONFIG_DIR_NAME};
-use crate::model::PairedCharger;
+use crate::model::{IdentityKind, PairedCharger};
 use crate::travel::{SavedProfile, TravelConfig, TravelLimits};
 use anker_cloud::{ClientInfo, Credentials, Region};
 use prime_proto::account::{self, GuestIdSource, GuestIdStore};
@@ -186,6 +186,9 @@ pub struct Prefs {
     pub detect_this_computer: bool,
     /// Show the power history chart on the charger page.
     pub show_history: bool,
+    /// Keep running with the window closed, to act on airplane Wi-Fi (needs
+    /// the Background portal's permission).
+    pub run_in_background: bool,
 }
 
 impl Default for Prefs {
@@ -193,8 +196,20 @@ impl Default for Prefs {
         Prefs {
             detect_this_computer: true,
             show_history: true,
+            run_in_background: false,
         }
     }
+}
+
+/// The charger travel mode looks after while the window is closed: the one
+/// opened last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TravelCharger {
+    pub mac: String,
+    pub identity: IdentityKind,
+    /// The serial (or advertised name), as the charger list has it.
+    pub name: Option<String>,
+    pub model: Option<String>,
 }
 
 /// A remembered "this computer" port for one charger.
@@ -214,6 +229,9 @@ pub struct TravelPrefs {
     /// The airplane Wi-Fi that turned travel mode on, if it was automatic;
     /// leaving that network turns it off again.
     pub auto_ssid: Option<String>,
+    /// The charger to connect to when travel mode changes with the window
+    /// closed.
+    pub charger: Option<TravelCharger>,
 }
 
 impl TravelPrefs {
@@ -492,6 +510,29 @@ mod tests {
             !json.contains("airplane_marked"),
             "the old field is not written"
         );
+    }
+
+    #[test]
+    fn background_settings_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        // Older files have neither: off, and no charger yet.
+        fs::write(
+            d.path().join("state.json"),
+            br#"{"prefs": {"show_history": false}, "travel": {"enabled": true}}"#,
+        )
+        .unwrap();
+        let mut s = load_state(d.path());
+        assert!(!s.prefs.run_in_background);
+        assert_eq!(s.travel.charger, None);
+        s.prefs.run_in_background = true;
+        s.travel.charger = Some(TravelCharger {
+            mac: "22:22:22:22:22:22".into(),
+            identity: IdentityKind::Guest,
+            name: Some("AQLDJW1".into()),
+            model: Some("A2687".into()),
+        });
+        save_state(d.path(), &s).unwrap();
+        assert_eq!(load_state(d.path()), s);
     }
 
     #[test]

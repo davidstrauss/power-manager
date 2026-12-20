@@ -82,6 +82,38 @@ fn set_items(row: &adw::ComboRow, items: &[String]) {
     }
 }
 
+/// Where running in the background stands this run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    /// Not asked (the preference is off, or the check at start is pending).
+    #[default]
+    Unknown,
+    /// Waiting for the portal's answer to the user switching it on.
+    Asking,
+    Allowed,
+    /// Refused or unavailable, and why.
+    Refused(String),
+}
+
+impl Background {
+    /// The "Run in Background" row's subtitle.
+    fn subtitle(&self) -> String {
+        match self {
+            Background::Unknown | Background::Allowed => {
+                "Keeps watching for airplane Wi-Fi after the window is closed, and starts at \
+                 login. Quit from the main menu or with Ctrl+Q."
+                    .into()
+            }
+            Background::Asking => "Asking for permission to run in the background…".into(),
+            Background::Refused(why) => why.clone(),
+        }
+    }
+}
+
+/// Notification ids: travel mode turned on, off or offered; and a problem.
+const NOTIFY_TRAVEL: &str = "travel";
+const NOTIFY_PROBLEM: &str = "travel-problem";
+
 /// How long the brightness control must rest before the value is sent.
 const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
 
@@ -161,6 +193,8 @@ mod imp {
         #[template_child]
         pub airplane_networks_pref_row: TemplateChild<adw::ActionRow>,
         #[template_child]
+        pub run_bg_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub port1: TemplateChild<PortGroup>,
         #[template_child]
         pub port2: TemplateChild<PortGroup>,
@@ -183,6 +217,15 @@ mod imp {
         pub rows: RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>,
         pub sign_in: RefCell<Option<SignInDialog>>,
         pub airplane_dialog: RefCell<Option<AirplaneDialog>>,
+
+        /// What the Background portal said this run.
+        pub background: RefCell<Background>,
+        /// Holds the application while the window is hidden.
+        pub hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+        /// Started with `--background`, without showing the window.
+        pub started_hidden: Cell<bool>,
+        /// A refresh asked for while hidden, done once the window shows.
+        pub refresh_on_show: Cell<bool>,
 
         pub current: RefCell<Option<ChargerEntry>>,
         pub identity: Cell<Option<IdentityKind>>,
@@ -239,7 +282,16 @@ mod imp {
     }
 
     impl WidgetImpl for Window {}
-    impl WindowImpl for Window {}
+    impl WindowImpl for Window {
+        fn close_request(&self) -> glib::Propagation {
+            let obj = self.obj();
+            if obj.runs_in_background() {
+                obj.hide_to_background();
+                return glib::Propagation::Stop;
+            }
+            self.parent_close_request()
+        }
+    }
     impl ApplicationWindowImpl for Window {}
     impl AdwApplicationWindowImpl for Window {}
 }
@@ -348,6 +400,7 @@ impl Window {
         });
 
         self.setup_history();
+        self.setup_background();
 
         let (tx, rx) = match crate::demo::scenario() {
             Some(s) => crate::demo::spawn(s),
@@ -458,6 +511,114 @@ impl Window {
                 w.imp().history_chart.resume();
             }
         });
+    }
+
+    fn setup_background(&self) {
+        let imp = self.imp();
+        imp.run_bg_row
+            .set_subtitle(&imp.background.borrow().subtitle());
+        let w = self.downgrade();
+        imp.run_bg_row.connect_active_notify(move |row| {
+            let Some(w) = w.upgrade() else { return };
+            if w.imp().updating.get() {
+                return;
+            }
+            let on = row.is_active();
+            w.set_background(if on {
+                Background::Asking
+            } else {
+                Background::Unknown
+            });
+            w.send(Cmd::SetRunInBackground(on));
+        });
+        self.connect_visible_notify(|w| w.visibility_changed());
+    }
+
+    fn set_background(&self, b: Background) {
+        let imp = self.imp();
+        imp.run_bg_row.set_subtitle(&b.subtitle());
+        imp.background.replace(b);
+    }
+
+    /// Whether closing the window leaves the app running.
+    fn runs_in_background(&self) -> bool {
+        crate::demo::scenario().is_none()
+            && self.imp().state.borrow().prefs.run_in_background
+            && *self.imp().background.borrow() == Background::Allowed
+    }
+
+    /// Close the window but keep the app, the Wi-Fi watcher and the backend
+    /// running.
+    fn hide_to_background(&self) {
+        let imp = self.imp();
+        if let Some(app) = self.application() {
+            imp.hold.replace(Some(app.hold()));
+        }
+        self.set_visible(false);
+    }
+
+    /// Started with `--background`: stay hidden. The app quits again if the
+    /// preference turns out to be off.
+    pub fn start_hidden(&self) {
+        let imp = self.imp();
+        imp.started_hidden.set(true);
+        if let Some(app) = self.application() {
+            imp.hold.replace(Some(app.hold()));
+        }
+        self.send(Cmd::SetHidden(true));
+    }
+
+    fn visibility_changed(&self) {
+        let imp = self.imp();
+        let visible = self.is_visible();
+        self.send(Cmd::SetHidden(!visible));
+        if !visible {
+            return;
+        }
+        imp.hold.take();
+        if let Some(app) = self.application() {
+            app.withdraw_notification(NOTIFY_TRAVEL);
+            app.withdraw_notification(NOTIFY_PROBLEM);
+        }
+        if imp.refresh_on_show.take() {
+            self.refresh();
+        }
+        // The charger page's session ended while hidden: connect again.
+        let ended = matches!(
+            *imp.conn.borrow(),
+            Some(ConnState::Idle | ConnState::Disconnected(_))
+        );
+        if ended && imp.current.borrow().is_some() {
+            self.connect_current();
+        }
+    }
+
+    fn quit_if_hidden(&self) {
+        if !self.is_visible() {
+            if let Some(app) = self.application() {
+                app.quit();
+            }
+        }
+    }
+
+    /// From a notification's "Turn On" button.
+    pub fn turn_travel_on(&self) {
+        self.set_travel_enabled(true);
+    }
+
+    /// Tell the user about something travel mode did while the window is
+    /// hidden; its default action opens the window.
+    fn notify(&self, id: &str, title: &str, body: &str, button: Option<(&str, &str)>) {
+        let Some(app) = self.application() else {
+            return;
+        };
+        let n = gio::Notification::new(title);
+        n.set_body(Some(body));
+        n.set_default_action("app.show-window");
+        if let Some((label, action)) = button {
+            n.add_button(label, action);
+        }
+        app.send_notification(Some(id), &n);
     }
 
     fn setup_travel(&self) {
@@ -756,7 +917,12 @@ impl Window {
         match ev {
             Event::Restored { account, state } => {
                 imp.account.replace(account);
+                let background = state.prefs.run_in_background;
                 self.set_state(state);
+                if imp.started_hidden.get() && !background {
+                    // Started at login with the preference since turned off.
+                    self.quit_if_hidden();
+                }
                 let signed_in = imp.account.borrow().is_some();
                 if start_page(signed_in, imp.state.borrow().guest_enabled) == StartPage::Chargers {
                     self.show_chargers();
@@ -821,15 +987,42 @@ impl Window {
             Event::State(s) => self.set_state(s),
             Event::Toast(s) => self.toast(&s),
             Event::Wifi { connected, kind } => self.show_wifi(connected, kind),
+            Event::TravelAutoOn(ssid) if !self.is_visible() => self.notify(
+                NOTIFY_TRAVEL,
+                "Travel Mode Is On",
+                &format!(
+                    "Connected to the airplane Wi-Fi “{ssid}”. Power Manager is limiting the \
+                     charger's ports for the seat outlet."
+                ),
+                None,
+            ),
             Event::TravelAutoOn(ssid) => self.toast_with(
                 &format!("Travel mode is on for the airplane Wi-Fi “{ssid}”"),
                 "_Undo",
                 |w| w.set_travel_enabled(false),
             ),
+            Event::TravelAutoOff(ssid) if !self.is_visible() => self.notify(
+                NOTIFY_TRAVEL,
+                "Travel Mode Is Off",
+                &format!(
+                    "Left the airplane Wi-Fi “{ssid}”. Power Manager is putting your own \
+                     charging setup back."
+                ),
+                None,
+            ),
             Event::TravelAutoOff(ssid) => self.toast(&glib::markup_escape_text(&format!(
                 "Left the airplane Wi-Fi “{ssid}”: travel mode is off and your own setup \
                  comes back"
             ))),
+            Event::TravelOffer(ssid) if !self.is_visible() => self.notify(
+                NOTIFY_TRAVEL,
+                "Airplane Wi-Fi Nearby",
+                &format!(
+                    "“{ssid}” is in range. Travel mode keeps the charger under a seat outlet's \
+                     limit."
+                ),
+                Some(("Turn On", "app.travel-on")),
+            ),
             Event::TravelOffer(ssid) => self.toast_with(
                 &format!(
                     "Airplane Wi-Fi “{ssid}” is nearby. Travel mode keeps the charger under a \
@@ -838,6 +1031,26 @@ impl Window {
                 "_Turn On",
                 |w| w.set_travel_enabled(true),
             ),
+            Event::Background(r) => {
+                self.set_background(match r {
+                    Ok(()) => Background::Allowed,
+                    Err(why) => Background::Refused(why),
+                });
+                let on = imp.state.borrow().prefs.run_in_background;
+                imp.updating.set(true);
+                imp.run_bg_row.set_active(on);
+                imp.updating.set(false);
+                if self.imp().started_hidden.get() && !self.runs_in_background() {
+                    // Started at login, but it may no longer run hidden.
+                    self.quit_if_hidden();
+                }
+            }
+            Event::BackgroundTravelProblem(why) if !self.is_visible() => {
+                self.notify(NOTIFY_PROBLEM, "Travel Mode Needs Attention", &why, None)
+            }
+            Event::BackgroundTravelProblem(why) => {
+                self.toast(&glib::markup_escape_text(&why));
+            }
             Event::Charger { session, event } => {
                 if session == imp.session.get() {
                     self.charger_event(event);
@@ -852,6 +1065,10 @@ impl Window {
         imp.updating.set(true);
         imp.detect_row.set_active(s.prefs.detect_this_computer);
         imp.history_pref_row.set_active(s.prefs.show_history);
+        // While the portal is asked, the switch shows what the user chose.
+        if *imp.background.borrow() != Background::Asking {
+            imp.run_bg_row.set_active(s.prefs.run_in_background);
+        }
         // A pending amount the user is still choosing wins over the saved one.
         if imp.travel_debounce.borrow().is_none() {
             let l = s.travel.limits.normalized();
@@ -888,6 +1105,11 @@ impl Window {
 
     fn refresh(&self) {
         let imp = self.imp();
+        // No Bluetooth scan for a hidden window (started at login).
+        if !self.is_visible() {
+            imp.refresh_on_show.set(true);
+            return;
+        }
         if imp.refresh_spinner.is_visible() {
             return;
         }

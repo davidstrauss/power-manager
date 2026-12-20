@@ -56,6 +56,7 @@ flatpak run net.davidstrauss.PowerManager
 - A charger answers only to the account it's bound to:
   - **Signing in** works with chargers added to your Anker account in the Anker app.
   - **Guest mode** pairs chargers to this computer instead. Pairing needs a Bluetooth reset of the charger (hold its button for 7 s), and it takes the charger away from the Anker phone app.
+- **Run in Background** (under Travel Mode on the charger list) keeps watching for airplane Wi-Fi with the window closed and starts the app at login, after the system asks you. With the window closed it connects to the charger opened last only to apply or end travel mode, then disconnects. Quit from the main menu or with Ctrl+Q.
 
 ## Command-line tools
 

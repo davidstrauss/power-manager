@@ -14,6 +14,11 @@ mod wifi;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `--background`: start without showing the window (autostart at login,
+/// see the Background portal request in [`backend`]).
+static START_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 fn main() -> glib::ExitCode {
     let args = demo::init(std::env::args().collect());
@@ -25,6 +30,24 @@ fn main() -> glib::ExitCode {
         // Run beside the real app rather than handing over to it.
         app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
     }
+    app.add_main_option(
+        "background",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Start without a window, watching for airplane Wi-Fi",
+        None,
+    );
+    app.connect_handle_local_options(|app, options| {
+        if options.contains("background") {
+            // Already running: there is nothing more to start.
+            if app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+                return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
+            }
+            START_HIDDEN.store(demo::scenario().is_none(), Ordering::Relaxed);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
     app.connect_startup(|app| {
         let about = gio::ActionEntry::builder("about")
             .activate(|app: &adw::Application, _, _| show_about(app))
@@ -32,19 +55,42 @@ fn main() -> glib::ExitCode {
         let quit = gio::ActionEntry::builder("quit")
             .activate(|app: &adw::Application, _, _| app.quit())
             .build();
-        app.add_action_entries([about, quit]);
+        // A notification's default action, and its "Turn On" button.
+        let show = gio::ActionEntry::builder("show-window")
+            .activate(|app: &adw::Application, _, _| app.activate())
+            .build();
+        let travel_on = gio::ActionEntry::builder("travel-on")
+            .activate(|app: &adw::Application, _, _| {
+                if let Some(w) = main_window(app) {
+                    w.turn_travel_on();
+                }
+            })
+            .build();
+        app.add_action_entries([about, quit, show, travel_on]);
         app.set_accels_for_action("app.quit", &["<primary>q"]);
         app.set_accels_for_action("window.close", &["<primary>w"]);
         app.set_accels_for_action("win.refresh", &["<primary>r", "F5"]);
     });
     app.connect_activate(|app| {
-        if let Some(w) = app.active_window() {
+        // The window may be hidden (running in the background).
+        if let Some(w) = main_window(app) {
             w.present();
             return;
         }
-        ui::Window::new(app).present();
+        let w = ui::Window::new(app);
+        if START_HIDDEN.swap(false, Ordering::Relaxed) {
+            w.start_hidden();
+        } else {
+            w.present();
+        }
     });
     app.run_with_args(&args)
+}
+
+fn main_window(app: &adw::Application) -> Option<ui::Window> {
+    app.windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<ui::Window>().ok())
 }
 
 fn show_about(app: &adw::Application) {
@@ -59,5 +105,5 @@ fn show_about(app: &adw::Application) {
              Not affiliated with Anker.",
         )
         .build();
-    about.present(app.active_window().as_ref());
+    about.present(main_window(app).as_ref());
 }

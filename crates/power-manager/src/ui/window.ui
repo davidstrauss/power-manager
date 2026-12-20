@@ -30,6 +30,10 @@
         <attribute name="label">_About Power Manager</attribute>
         <attribute name="action">app.about</attribute>
       </item>
+      <item>
+        <attribute name="label">_Quit</attribute>
+        <attribute name="action">app.quit</attribute>
+      </item>
     </section>
   </menu>
   <template class="PmWindow" parent="AdwApplicationWindow">
@@ -195,7 +199,15 @@
                         <child>
                           <object class="AdwPreferencesGroup">
                             <property name="title">Travel Mode</property>
-                            <property name="description">Connecting to an airplane's Wi-Fi turns travel mode on, or offers it.</property>
+                            <property name="description">Connecting to an airplane's Wi-Fi turns travel mode on, or offers it. In the background, Power Manager connects to the charger opened last only to apply travel mode or end it, then disconnects to save battery.</property>
+                            <child>
+                              <object class="AdwSwitchRow" id="run_bg_row">
+                                <property name="title">Run in _Background</property>
+                                <property name="use-underline">True</property>
+                                <property name="use-markup">False</property>
+                                <property name="subtitle-lines">0</property>
+                              </object>
+                            </child>
                             <child>
                               <object class="AdwActionRow" id="airplane_networks_pref_row">
                                 <property name="title">Airplane Networks</property>
