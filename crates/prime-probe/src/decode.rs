@@ -210,9 +210,61 @@ pub fn status_label(tag: u8, v: &[u8]) -> Option<String> {
     Some(s)
 }
 
+/// The status read the A2345/A91B2 way (§6.1, Unverified), but only when it
+/// looks like one: firmware `A2` as text, which the A2687 never sends (its
+/// `A2` is a u16). Empty otherwise.
+pub fn a2345_summary(tlvs: &[Tlv]) -> Vec<String> {
+    let s = prime_proto::a2345::Status::from_tlvs(tlvs);
+    let Some(fw) = &s.firmware else {
+        return Vec::new();
+    };
+    let names = prime_proto::models::Model::by_code("A2345").map_or(&[][..], |m| m.ports);
+    let mut out = vec![format!(
+        "as an A2345/A91B2 status (§6.1, unverified): firmware {fw:?}"
+    )];
+    for (name, p) in s.named_ports(names) {
+        out.push(format!(
+            "  {name}: active={} {:.3} V {:.3} A {:.2} W extra={}",
+            u8::from(p.active),
+            f64::from(p.millivolts) / 1000.0,
+            f64::from(p.milliamps) / 1000.0,
+            p.watts(),
+            hex(&p.extra)
+        ));
+    }
+    if let Some(c) = s.capabilities {
+        out.push(format!(
+            "  capabilities {:#x}: {}",
+            c.0,
+            c.names().join(", ")
+        ));
+    }
+    if let Some(b) = s.brightness {
+        out.push(format!("  brightness {b}"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a2345_summary_only_for_text_firmware() {
+        use prime_proto::tlv::parse_tlvs;
+        let a2687 = parse_tlvs(&[0xA2, 0x03, 0x02, 0x4A, 0x06]).unwrap();
+        assert!(a2345_summary(&a2687).is_empty());
+        let a2345 = parse_tlvs(&[
+            0xA2, 0x04, 0x00, b'1', b'.', b'0', 0xA4, 0x07, 1, 0x88, 0x13, 0xE8, 0x03, 0xF4, 0x01,
+        ])
+        .unwrap();
+        let l = a2345_summary(&a2345);
+        assert!(l[0].contains("\"1.0\""), "{l:?}");
+        assert!(
+            l[1].contains("C1: active=1 5.000 V 1.000 A 5.00 W"),
+            "{l:?}"
+        );
+    }
 
     #[test]
     fn status_detection() {

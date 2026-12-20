@@ -566,6 +566,11 @@ impl Probe {
                 }) {
                     println!("     {l}");
                 }
+                if !handshake {
+                    for l in decode::a2345_summary(&reply.tlvs) {
+                        println!("   {l}");
+                    }
+                }
                 reply.plain = Some(plain);
             }
         }

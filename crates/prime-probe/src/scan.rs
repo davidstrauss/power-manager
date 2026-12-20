@@ -5,6 +5,7 @@ use crate::decode::spaced_hex;
 use crate::ScanArgs;
 use bluer::{Adapter, AdapterEvent, Address, UuidExt};
 use futures::StreamExt;
+use prime_proto::models::{identify_advert, MODELS};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -23,9 +24,9 @@ async fn is_candidate(adapter: &Adapter, addr: Address) -> bool {
             return true;
         }
     }
-    // Name fallback: A2687 advertises "ASHD..." per public work.
+    // Name fallback: a known serial prefix (A2687: "AQLD…", "ASHD…").
     if let Ok(Some(name)) = d.name().await {
-        if name.starts_with("ASHD") || name.to_lowercase().contains("anker") {
+        if MODELS.iter().any(|m| m.matches_name(&name)) || name.to_lowercase().contains("anker") {
             return true;
         }
     }
@@ -55,14 +56,25 @@ async fn print_device(adapter: &Adapter, addr: Address) -> Result<(), BoxError> 
         d.is_paired().await?,
         d.is_connected().await?
     );
-    match d.uuids().await? {
-        Some(u) if !u.is_empty() => {
-            for x in u {
-                println!("   service uuid: {}", uuid_label(&x));
-            }
-        }
-        _ => println!("   service uuids: (none)"),
+    let uuids = d.uuids().await?.unwrap_or_default();
+    if uuids.is_empty() {
+        println!("   service uuids: (none)");
     }
+    for x in &uuids {
+        println!("   service uuid: {}", uuid_label(x));
+    }
+    let services: Vec<u16> = uuids.iter().filter_map(|u| u.as_u16()).collect();
+    let name = d.name().await?;
+    println!(
+        "   model:  {}",
+        identify_advert(&services, name.as_deref()).map_or_else(
+            || "(no Anker service advertised)".to_string(),
+            |a| match a.model() {
+                Some(m) => format!("{} {} ({})", m.code, m.name, m.support),
+                None => "not recognised from the advert (please report it)".to_string(),
+            }
+        )
+    );
     match d.manufacturer_data().await? {
         Some(m) if !m.is_empty() => {
             for (company, data) in m {
