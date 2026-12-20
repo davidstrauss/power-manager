@@ -25,22 +25,37 @@ The app never sends anything to a model that has not been tested. Other Anker de
 
 ## Screenshots
 
-<p>
-  <img src="docs/screenshots/charger-light.png" width="49%" alt="Power Manager's charger page in the light style: the laptop on port C1, marked as this computer with a 96% match from a load test two minutes ago, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port">
-  <img src="docs/screenshots/charger-dark.png" width="49%" alt="The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph">
-</p>
+**Charger page**
 
-<img src="docs/screenshots/travel-mode.png" width="640" alt="Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row">
+![Power Manager's charger page in the light style: the laptop on port C1, marked as this computer with a 96% match from a load test two minutes ago, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port](docs/screenshots/charger-light.png)
 
-<img src="docs/screenshots/airplane-networks.png" width="560" alt="The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch">
+**Charger page, dark style**
 
-<img src="docs/screenshots/this-computer-detection.png" width="640" alt="Finding which port powers this computer, in step 2 of 3: a banner says the processor is busy and fans may spin up, with a Cancel button; a chart shows each port's change in watts against shaded bands for the processor's busy steps, with C1 rising about 7 W during the first step and again as the second begins while C2 and C3 stay flat; below, C1 at a 33% match so far, C2 at 0%, C3 idle, and a row to stop doing this automatically">
+![The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph](docs/screenshots/charger-dark.png)
 
-<img src="docs/screenshots/firmware-install.png" width="372" alt="The confirmation dialog for an experimental firmware update, titled Install Firmware v1.7.0.0: a warning that installing firmware from the app has never been tested on a real charger and could stop it working for good, to keep the charger plugged in and the app open, and to type the charger's serial number to confirm; below, an empty serial number field, a Cancel button and an Install button that is still inactive">
+**Travel mode**
 
-<img src="docs/screenshots/firmware-update.png" width="640" alt="The Firmware group during an experimental update: installed version v1.6.1.0, version v1.7.0.0 available (1.2 MB, downloaded and verified), release notes, and a progress row reading Sending the update, 40%, less than a minute left, with a Cancel button and a progress bar; the group's description explains that Cancel stops sending at once and the charger should keep its current firmware">
+![Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row](docs/screenshots/travel-mode.png)
 
-<img src="docs/screenshots/screen-picture.png" width="640" alt="The Screen Picture group: an experimental note, the chosen file Sunset.bmp with a Choose Picture button, Fit set to Crop to Square, a 240 by 240 preview of a sunset over hills as the charger will show it (a 7 kB JPEG), and an Upload to Charger button with the note that it replaces the oldest of the charger's four pictures">
+**Airplane networks**
+
+![The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch](docs/screenshots/airplane-networks.png)
+
+**Finding this computer's port**
+
+![Finding which port powers this computer, in step 2 of 3: a banner says the processor is busy and fans may spin up, with a Cancel button; a chart shows each port's change in watts against shaded bands for the processor's busy steps, with C1 rising about 7 W during the first step and again as the second begins while C2 and C3 stay flat; below, C1 at a 33% match so far, C2 at 0%, C3 idle, and a row to stop doing this automatically](docs/screenshots/this-computer-detection.png)
+
+**Firmware update confirmation**
+
+![The confirmation dialog for an experimental firmware update, titled Install Firmware v1.7.0.0: a warning that installing firmware from the app has never been tested on a real charger and could stop it working for good, to keep the charger plugged in and the app open, and to type the charger's serial number to confirm; below, an empty serial number field, a Cancel button and an Install button that is still inactive](docs/screenshots/firmware-install.png)
+
+**Firmware update in progress**
+
+![The Firmware group during an experimental update: installed version v1.6.1.0, version v1.7.0.0 available (1.2 MB, downloaded and verified), release notes, and a progress row reading Sending the update, 40%, less than a minute left, with a Cancel button and a progress bar; the group's description explains that Cancel stops sending at once and the charger should keep its current firmware](docs/screenshots/firmware-update.png)
+
+**Screen picture**
+
+![The Screen Picture group: an experimental note, the chosen file Sunset.bmp with a Choose Picture button, Fit set to Crop to Square, a 240 by 240 preview of a sunset over hills as the charger will show it (a 7 kB JPEG), and an Upload to Charger button with the note that it replaces the oldest of the charger's four pictures](docs/screenshots/screen-picture.png)
 
 The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
 
