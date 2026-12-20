@@ -28,7 +28,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 
 In order:
 
-1. **More A2687 settings** *(built; awaiting hardware test)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
+1. **More A2687 settings** *(built in `1934b83`; port on/off, charging mode, screen-off, orientation and auto-rotate confirmed on hardware; the custom-profile power cap not yet tested; the app's new rows not yet opened)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
 2. **Travel mode:** keeps the charger under an airplane outlet's limit. Many in-seat outlets allow about 75 W and cut power when that's exceeded. The charger has no total-power setting, so travel mode sets per-port limits through the custom charging profile (protocol doc §16):
    - **Two settings:** the laptop amount (default 45 W) and the total budget (default 65 W). The laptop amount must be between 15 W and the budget; the budget is at most 160 W.
    - **Laptop port** (the "This Computer" port): gets the laptop amount.
