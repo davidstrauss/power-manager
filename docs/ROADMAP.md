@@ -51,16 +51,15 @@ Built items. Where something still needs a hardware or real-world check, the ent
 
 ## Approved
 
-The parts of approved items that aren't built yet. Both are blocked on a hardware test of the CLI above.
+Approved and not built yet. Items 1 and 2 wait on a hardware test of the CLI above; item 6 waits on a tester with another model.
 
 1. **Firmware updates in the app:** the update check, download and flash in the app's UI, built after the first successful `prime-ctl ota` flash.
 2. **Screensaver upload in the app:** picking, previewing and uploading a picture in the app's UI, built after a successful `prime-ctl screensaver` upload.
+3. **Travel mode in the background:** use the Background portal, so airplane Wi-Fi is noticed while the window is closed (today only while the app runs).
+4. **Airplane network editor:** edit the list of in-flight network names, beyond marking the current network.
+5. **`prime-ctl` model check:** refuse writes to anything but an A2687 (today it assumes one).
+6. **Read-only live view for another model,** for the first one whose handshake and status a tester captures. Blocked until someone with another model runs `prime-probe`.
 
 ## Proposed
 
-Not approved yet.
-
-- **Travel mode in the background:** use the Background portal, so airplane Wi-Fi is noticed while the window is closed (today only while the app runs).
-- **Airplane network editor:** edit the list of in-flight network names, beyond marking the current network.
-- **`prime-ctl` model check:** refuse writes to anything but an A2687 (today it assumes one).
-- **Read-only live view for another model,** for the first one whose handshake and status a tester captures.
+Nothing pending.
