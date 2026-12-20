@@ -32,7 +32,7 @@ In order:
 2. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
-   - **SSID list:** a built-in starter list, editable, plus "Mark this network as an airplane".
+   - **SSID list:** a built-in starter list of 21 major in-flight network names ([airplane-ssids.toml](../crates/power-manager/data/airplane-ssids.toml)), matched ignoring case and punctuation. Generic names such as "Panasonic" only ever offer travel mode. The list is editable, plus "Mark this network as an airplane".
    - **Needs:**
      - the power-cap write from item 1;
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);

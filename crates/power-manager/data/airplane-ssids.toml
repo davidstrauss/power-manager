@@ -1,0 +1,133 @@
+# In-flight Wi-Fi network names (SSIDs) that turn on travel mode.
+#
+# Matching ignores case, spaces and punctuation, so "United_Wi-Fi",
+# "United Wi-Fi" and "UnitedWiFi" are one entry.
+#
+# auto = true:  connecting to it turns travel mode on automatically
+#               (and seeing it nearby offers travel mode).
+# auto = false: too generic to act on alone, so travel mode is only
+#               offered, connected or not.
+#
+# Names come from third-party guides and traveller reports, not from the
+# airlines, and they change with aircraft and provider. Users can add more
+# in the app ("Mark this network as an airplane"). Collected 2026-12-20; the
+# sources are listed at the end.
+
+[[ssid]]
+name = "gogoinflight"
+airline = "Gogo (many US carriers and regionals)"
+auto = true
+
+[[ssid]]
+name = "DeltaWiFi"
+airline = "Delta Air Lines"
+auto = true
+
+[[ssid]]
+name = "DeltaWiFi.com"
+airline = "Delta Air Lines"
+auto = true
+
+[[ssid]]
+name = "United_Wi-Fi"
+airline = "United Airlines"
+auto = true
+
+[[ssid]]
+name = "AA-Inflight"
+airline = "American Airlines"
+auto = true
+
+[[ssid]]
+name = "AAWiFi"
+airline = "American Airlines"
+auto = true
+
+[[ssid]]
+name = "SouthwestWiFi"
+airline = "Southwest Airlines"
+auto = true
+
+[[ssid]]
+name = "FlyFi"
+airline = "JetBlue"
+auto = true
+
+[[ssid]]
+name = "Alaska_WiFi"
+airline = "Alaska Airlines"
+auto = true
+
+[[ssid]]
+name = "Alaskawifi.com"
+airline = "Alaska Airlines"
+auto = true
+
+[[ssid]]
+name = "Free WiFi at Alaskawifi.com"
+airline = "Alaska Airlines (Starlink)"
+auto = true
+
+[[ssid]]
+name = "AirCanadaWiFi"
+airline = "Air Canada"
+auto = true
+
+[[ssid]]
+name = "FlyNet"
+airline = "Lufthansa Group"
+auto = true
+
+[[ssid]]
+name = "BA WiFi"
+airline = "British Airways"
+auto = true
+
+[[ssid]]
+name = "OnAir"
+airline = "Emirates and other OnAir/SITA customers"
+auto = true
+
+[[ssid]]
+name = "Oryx Comms"
+airline = "Qatar Airways"
+auto = true
+
+[[ssid]]
+name = "SIA-Connect"
+airline = "Singapore Airlines"
+auto = true
+
+# Generic names: offer only.
+
+[[ssid]]
+name = "JetBlue"
+airline = "JetBlue (reported variant)"
+auto = false
+
+[[ssid]]
+name = "Gogo"
+airline = "Gogo (reported variant)"
+auto = false
+
+[[ssid]]
+name = "Panasonic"
+airline = "Panasonic Avionics (several international carriers)"
+auto = false
+
+[[ssid]]
+name = "Viasat"
+airline = "Viasat (several carriers)"
+auto = false
+
+# Sources:
+# - https://computerworld.com/article/2481445/mobile-wireless/gogo-wi-fi-not-in-flight--but-on-the-ground.html
+# - https://www.flyertalk.com/forum/delta-air-lines-skymiles/1905324-delta-gogo-ssid-change.html
+# - https://flyfi.app/blogsdetails/airline-wifi-not-working-on-iphone-complete-troubleshooting-guide-for-2026
+# - https://flyfi.app/connect-to-flight-wifi
+# - https://cabincrewhq.com/inflight-wifi/
+# - https://www.snailtest.net/en/wifi/airlines/lufthansa-wifi
+# - https://nowboarding.changiairport.com/travel-the-world/how-to-access-free-inflight-wifi-on-popular-airlines.html
+# - https://yeri.be/qatar-wifi/
+# - https://theairwaysguide.com/airline/jetblue-wifi-guide/
+# - https://login.com/guides/alaska-airlines-wifi/
