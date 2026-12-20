@@ -21,10 +21,10 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 
 In order:
 
-1. **`prime-ctl`:** a small Podman CLI for testing writes on hardware before the app uses them.
+1. **`prime-ctl`** *(built in `5970150`; awaiting a hardware test)*: a small Podman CLI for testing writes on hardware before the app uses them.
    - `status`, and `brightness` with read-back to confirm the change;
    - `guest-id`, and `bind --yes-rebind` for pairing a reset charger to a guest ID.
-2. **App v1 (Flatpak, `net.davidstrauss.PowerManager`):**
+2. **App v1 (Flatpak, `net.davidstrauss.PowerManager`)** *(built in `ff728dc`, `1d22d05`; awaiting the first Flatpak build and run)*:
    - **Anker sign-in:** the session is kept in the keyring; the password is never stored.
    - **Guest mode:** the app's own ID, plus a pairing flow that explains the 7 s Bluetooth reset and that the Anker app will lose access.
    - **Charger list.**
@@ -32,7 +32,7 @@ In order:
    - **Brightness control.**
    - **Clear error states:** refused, out of range, disconnected.
    - **Accessibility:** accessible names on all controls and live values.
-3. **Automatic "This computer" port detection:**
+3. **Automatic "This computer" port detection** *(built in `40ae665`; awaiting a hardware test)*:
    - a passive check first (one active port, or one at laptop voltage while on mains power);
    - then a short CPU load pulse matched against the 1 Hz port readings;
    - results cached per charger and port; never run on battery;
