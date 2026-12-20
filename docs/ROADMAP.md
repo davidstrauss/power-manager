@@ -16,44 +16,35 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
   - status and the 1 Hz updates;
   - the per-port V/A/W layout under load;
   - the charger refusing any ID except its bound owner's ([protocol doc §12](protocol/anker-prime.md)).
+- **`prime-ctl`:** a Podman CLI for testing writes before the app uses them ([tools/prime-ctl/](../tools/prime-ctl/README.md)). `status` and `brightness` are verified on the A2687. `guest-id` and `bind --yes-rebind` are built but untested: the takeover test is deferred.
+- **App v1 (Flatpak, `net.davidstrauss.PowerManager`):** built, installed and running on the Silverblue laptop ([flatpak/README.md](../flatpak/README.md)):
+  - Anker sign-in with the session in the keyring (the password is never stored);
+  - guest mode with a pairing flow (pairing untested);
+  - charger list; live per-port V/A/W, total power and firmware version; brightness control;
+  - error states, and accessible names on all controls and live values;
+  - automatic "This computer" port detection: a passive check, then a CPU load pulse; cached per charger and port; switch in Preferences. Not yet confirmed on hardware.
 
 ## Approved
 
 In order:
 
-1. **`prime-ctl`** *(built in `5970150`; `status` and `brightness` verified on the A2687; `bind` not yet tested)*: a small Podman CLI for testing writes on hardware before the app uses them.
-   - `status`, and `brightness` with read-back to confirm the change;
-   - `guest-id`, and `bind --yes-rebind` for pairing a reset charger to a guest ID.
-2. **App v1 (Flatpak, `net.davidstrauss.PowerManager`)** *(built in `ff728dc`, `1d22d05`; awaiting the first Flatpak build and run)*:
-   - **Anker sign-in:** the session is kept in the keyring; the password is never stored.
-   - **Guest mode:** the app's own ID, plus a pairing flow that explains the 7 s Bluetooth reset and that the Anker app will lose access.
-   - **Charger list.**
-   - **Live per-port V/A/W, total power and firmware version.**
-   - **Brightness control.**
-   - **Clear error states:** refused, out of range, disconnected.
-   - **Accessibility:** accessible names on all controls and live values.
-3. **Automatic "This computer" port detection** *(built in `40ae665`; awaiting a hardware test)*:
-   - a passive check first (one active port, or one at laptop voltage while on mains power);
-   - then a short CPU load pulse matched against the 1 Hz port readings;
-   - results cached per charger and port; never run on battery;
-   - on by default, with a switch in Preferences.
-4. **More A2687 settings:** port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
-5. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
+1. **More A2687 settings** *(in progress)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
+2. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
    - **SSID list:** a built-in starter list, editable, plus "Mark this network as an airplane".
    - **Needs:**
-     - the power-cap write from item 4;
+     - the power-cap write from item 1;
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
      - the Background portal.
-6. **Port history:** a short graph of per-port power on the charger page.
-7. **Firmware check without sign-in:** find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
-8. **Firmware updates:**
-   - check and download through `anker-cloud`; sign-in is required unless item 7 finds a way around it;
+3. **Port history:** a short graph of per-port power on the charger page.
+4. **Firmware check without sign-in** *(in progress)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
+5. **Firmware updates:**
+   - check and download through `anker-cloud`; sign-in is required unless item 4 finds a way around it;
    - the BLE transfer from protocol doc §7.4;
    - flash one charger first, behind an explicit warning.
-9. **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
-10. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
+6. **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
+7. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
 
 ## Proposed
 
