@@ -8,14 +8,14 @@ itself a Flatpak.
 
 From the root of this repository. Use the installation that has your Flathub remote; `flatpak remotes --show-details` shows whether it's `system` or `user`.
 
-The system installation (Silverblue's usual setup; asks for your password when it installs):
+The system installation (Silverblue's usual setup):
 
 ```sh
 flatpak install --system flathub org.flatpak.Builder
 flatpak run org.flatpak.Builder --system --install --install-deps-from=flathub --force-clean build-dir flatpak/net.davidstrauss.PowerManager.json
 ```
 
-Or a per-user installation (no password, but a second copy of the runtimes):
+Or a per-user installation (keeps a second copy of the runtimes):
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
