@@ -10,16 +10,19 @@
 //! (experimental; untested on hardware). See tools/prime-ctl/README.md.
 
 mod guest;
+mod model_check;
 mod ota;
 mod safety;
 mod screensaver;
 mod selftest;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use prime_ble::{Allowlist, ConnectOptions, Incoming, Session};
+use model_check::Decision;
+use prime_ble::{ConnectOptions, Incoming, Session};
 use prime_proto::a2687::{self, PORT_NAMES};
 use prime_proto::account::{self, GuestIdSource};
 use prime_proto::frame::{FUNCTION_SESSION, FUNCTION_TELEMETRY};
+use prime_proto::models::identify_device;
 use prime_proto::opcodes::{BIND, BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
 use prime_proto::requests::{self, Brightness, StatusBody};
 use prime_proto::screensaver::picture::Fit;
@@ -27,6 +30,7 @@ use prime_proto::settings::{
     ChargingMode, Choice, CustomPower, Orientation, Port, ScreenOffTime, Write,
 };
 use prime_proto::tlv::Tlv;
+use safety::Kind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -56,6 +60,11 @@ struct Target {
     /// Print every frame sent and received.
     #[arg(long, short)]
     verbose: bool,
+    /// Treat a charger whose model cannot be identified (an unknown serial
+    /// prefix) as an A2687. Never overrides a charger identified as another
+    /// model.
+    #[arg(long)]
+    assume_a2687: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -244,6 +253,10 @@ struct Who {
     /// Print every frame sent and received.
     #[arg(long, short)]
     verbose: bool,
+    /// Treat a charger whose model cannot be identified as an A2687 (see
+    /// the same flag on the other subcommands).
+    #[arg(long)]
+    assume_a2687: bool,
 }
 
 fn parse_crc(s: &str) -> Result<u32, String> {
@@ -436,18 +449,21 @@ fn options(verbose: bool) -> ConnectOptions {
     o
 }
 
+/// Connect for `kind` with its allowlist, run the handshake, then the model
+/// check ([`model_check`]): a refused device gets nothing more, and the
+/// session is closed before the error returns.
 async fn connect(
     t: &Target,
     id: &str,
     what: &str,
-    allow: Allowlist,
+    kind: Kind,
     opts: &ConnectOptions,
 ) -> Result<Session, Fail> {
     let addr = prime_ble::parse_address(&t.mac)
         .ok_or_else(|| Fail(format!("{:?} is not a Bluetooth address", t.mac), 2))?;
     println!("connecting to {addr} with {what} {} ...", account::mask(id));
     let verbose = opts.trace.is_some();
-    let s = Session::establish(addr, id, allow, opts, |step| {
+    let s = Session::establish(addr, id, kind.allowlist(), opts, |step| {
         if verbose {
             println!("  - {step}");
         }
@@ -460,7 +476,20 @@ async fn connect(
         i.module_version.as_deref().unwrap_or("?"),
         i.device_mtu.map(|m| m.to_string()).unwrap_or("?".into())
     );
-    Ok(s)
+    // The handshake's basic info carries no model code, so PN is unknown here.
+    let identity = identify_device(None, i.serial.as_deref(), s.advert_name());
+    println!("{}", model_check::summary(&identity));
+    match model_check::decide(&identity, kind, t.assume_a2687) {
+        Decision::Allow => Ok(s),
+        Decision::Assumed => {
+            eprintln!("{}", model_check::ASSUMED_WARNING);
+            Ok(s)
+        }
+        Decision::Refuse(msg) => {
+            s.close().await;
+            Err(Fail(msg, 1))
+        }
+    }
 }
 
 /// One decoded status and the TLVs it came from.
@@ -677,7 +706,7 @@ async fn write_flow(s: &mut Session, w: Write) -> Result<a2687::Status, Fail> {
 
 async fn cmd_write(t: Target, w: Write, allow_active: bool) -> Result<(), Fail> {
     let (id, what) = resolve_id(&t)?;
-    let mut s = connect(&t, &id, what, safety::for_write(&w), &options(t.verbose)).await?;
+    let mut s = connect(&t, &id, what, Kind::for_write(&w), &options(t.verbose)).await?;
     let r = async {
         if let Write::PortSwitch { port, on: false } = w {
             let st = read_status(&mut s).await?;
@@ -704,7 +733,7 @@ async fn cmd_write(t: Target, w: Write, allow_active: bool) -> Result<(), Fail> 
 async fn cmd_power_cap(t: Target, c: CustomPower, restore_after: u64) -> Result<(), Fail> {
     let (id, what) = resolve_id(&t)?;
     let w = Write::CustomPower(c);
-    let mut s = connect(&t, &id, what, safety::for_write(&w), &options(t.verbose)).await?;
+    let mut s = connect(&t, &id, what, Kind::for_write(&w), &options(t.verbose)).await?;
     println!("EXPERIMENTAL custom-profile write (low confidence, see protocol doc §16).");
     let r = async {
         let original = read_status(&mut s)
@@ -754,7 +783,7 @@ async fn cmd_power_cap(t: Target, c: CustomPower, restore_after: u64) -> Result<
 
 async fn cmd_selftest(t: Target, power_probe: bool) -> Result<(), Fail> {
     let (id, what) = resolve_id(&t)?;
-    let mut s = connect(&t, &id, what, safety::SELFTEST, &options(t.verbose)).await?;
+    let mut s = connect(&t, &id, what, Kind::Selftest, &options(t.verbose)).await?;
     let r = selftest::run(&mut s, power_probe).await;
     s.close().await;
     match r? {
@@ -784,7 +813,7 @@ fn verdict(before: Option<u8>, requested: u8, after: Option<u8>) -> Verdict {
 
 async fn cmd_status(t: Target) -> Result<(), Fail> {
     let (id, what) = resolve_id(&t)?;
-    let mut s = connect(&t, &id, what, safety::STATUS, &options(t.verbose)).await?;
+    let mut s = connect(&t, &id, what, Kind::Status, &options(t.verbose)).await?;
     let r = read_status(&mut s).await;
     s.close().await;
     let st = r?;
@@ -795,7 +824,7 @@ async fn cmd_status(t: Target) -> Result<(), Fail> {
 
 async fn cmd_brightness(t: Target, percent: Brightness) -> Result<(), Fail> {
     let (id, what) = resolve_id(&t)?;
-    let mut s = connect(&t, &id, what, safety::BRIGHTNESS, &options(t.verbose)).await?;
+    let mut s = connect(&t, &id, what, Kind::Brightness, &options(t.verbose)).await?;
     let r = brightness_flow(&mut s, percent).await;
     s.close().await;
     r
@@ -910,7 +939,7 @@ async fn cmd_bind(
     let mut opts = options(true);
     opts.tolerate_identity_refusal = true;
     println!("EXPERIMENTAL bind (untested on hardware); every frame is printed.");
-    let s = connect(&t, &id, what, safety::BIND_LIST, &opts).await?;
+    let s = connect(&t, &id, what, Kind::Bind, &opts).await?;
     let mut s = s;
     match s.identity_status() {
         Some(st) if !st.is_success() => println!(
@@ -960,7 +989,7 @@ async fn cmd_bind(
     println!();
     println!("checking: a fresh session with the same ID, then a status read ...");
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let mut s = connect(&t, &id, what, safety::STATUS, &options(true)).await?;
+    let mut s = connect(&t, &id, what, Kind::Status, &options(true)).await?;
     let r = read_status(&mut s).await;
     s.close().await;
     let st = r?;
@@ -1061,6 +1090,7 @@ async fn main() -> ExitCode {
                     user_id: who.user_id,
                     guest: who.guest,
                     verbose: who.verbose,
+                    assume_a2687: who.assume_a2687,
                     fit: fit.into(),
                     preview,
                     dry_run,
@@ -1269,7 +1299,33 @@ mod tests {
         .is_err());
         let c =
             Cli::try_parse_from(["prime-ctl", "status", "AA:BB:CC:DD:EE:FF", "--guest"]).unwrap();
-        assert!(matches!(c.cmd, Cmd::Status(Target { guest: true, .. })));
+        assert!(matches!(
+            c.cmd,
+            Cmd::Status(Target {
+                guest: true,
+                assume_a2687: false,
+                ..
+            })
+        ));
+        let c = Cli::try_parse_from([
+            "prime-ctl",
+            "brightness",
+            "AA:BB:CC:DD:EE:FF",
+            "50",
+            "--guest",
+            "--assume-a2687",
+        ])
+        .unwrap();
+        assert!(matches!(
+            c.cmd,
+            Cmd::Brightness {
+                target: Target {
+                    assume_a2687: true,
+                    ..
+                },
+                ..
+            }
+        ));
         let c = Cli::try_parse_from(["prime-ctl", "bind", "AA:BB:CC:DD:EE:FF", "--guest"]).unwrap();
         assert!(matches!(
             c.cmd,

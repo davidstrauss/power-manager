@@ -64,6 +64,42 @@ that every other list, `prime-probe`'s and the app's included, refuses them). Th
 tool does not turn the Bluetooth adapter on or off and does not pair at the operating-system
 level.
 
+### Model check
+
+prime-ctl writes only to the A2687, the one model the project's registry
+(`prime_proto::models`) marks **Supported**. Right after the handshake, before anything
+but the status read is sent, it identifies the charger from what the session knows: the
+serial number from the handshake's basic info (`00 29`, the one in the `connected: serial …`
+line) and the name the charger advertises. An A2687's serial starts with `AQLD` or `ASHD`.
+It prints one line such as:
+
+```
+model: A2687 (Anker Prime Charger, 160W), Supported (from its serial number)
+```
+
+- `status` and the dry runs (`ota` without `--flash`, `screensaver upload --dry-run`) work
+  on any model and print that line, with the model's support level.
+- Every other subcommand (the setting writes, `power-cap`, `selftest`, `bind`,
+  `ota --flash`, `screensaver upload`/`show`/`on`/`off`) is refused on any other model,
+  with nothing sent after the handshake and exit code 1:
+
+  ```
+  A2345 (Anker Prime Charger, 250W) is not supported yet: prime-ctl writes only to the A2687. `brightness` was refused; nothing was sent after the handshake.
+  ```
+
+- A charger that nothing identifies (`model: unidentified …`) is refused too:
+
+  ```
+  the model could not be identified (an A2687's serial number starts with AQLD or ASHD): prime-ctl writes only to the A2687. `brightness` was refused; nothing was sent after the handshake.
+  If this is an A2687 that reports an unknown serial prefix, re-run with --assume-a2687.
+  ```
+
+**`--assume-a2687`** (on every subcommand that connects) treats an unidentified charger as
+an A2687 and prints a warning. Use it only for an A2687 whose serial starts with something
+other than `AQLD`/`ASHD`, and please report that prefix so it can be added. It never
+overrides a charger identified as another model, nor one whose serial and advertised name
+disagree.
+
 ## Before you start
 
 - **Fully close the Anker app on your phone, or switch off Bluetooth on the phone.** The

@@ -16,7 +16,8 @@
 //!    [`safety::OTA_FLASH`], the one list that admits the OTA requests, and
 //!    the serial and version are checked again on it.
 
-use crate::{connect, now, options, print_status, read_status, resolve_id, safety, Fail, Target};
+use crate::safety::Kind;
+use crate::{connect, now, options, print_status, read_status, resolve_id, Fail, Target};
 use prime_ble::Session;
 use prime_proto::a2687;
 use prime_proto::ota::{
@@ -556,7 +557,7 @@ pub async fn cmd_ota(a: OtaArgs) -> Result<(), Fail> {
         &a.target,
         &id,
         what,
-        safety::OTA_DRY_RUN,
+        Kind::OtaDryRun,
         &options(a.target.verbose),
     )
     .await?;
@@ -634,7 +635,7 @@ async fn flash(
         &a.target,
         id,
         what,
-        safety::OTA_FLASH,
+        Kind::OtaFlash,
         &options(a.target.verbose),
     )
     .await?;
@@ -851,7 +852,7 @@ async fn report(
                 &a.target,
                 id,
                 what,
-                safety::OTA_DRY_RUN,
+                Kind::OtaDryRun,
                 &options(a.target.verbose),
             )
             .await

@@ -31,6 +31,10 @@
 //! `02 05`, port timers `02 08`/`02 09`, protocol management `02 1D` and
 //! Wi-Fi provisioning. The OTA requests are on [`OTA_FLASH`] only, the
 //! screensaver requests on the screensaver lists only.
+//!
+//! On top of the lists, [`crate::connect`] runs the model check
+//! ([`crate::model_check`]) after the handshake: every [`Kind`] that is not
+//! read-only needs a `Supported` model (the A2687).
 
 use prime_ble::allowlist::Entry;
 use prime_ble::Allowlist;
@@ -145,15 +149,112 @@ pub const SCREENSAVER_SHOW: Allowlist = Allowlist::new(&SCREENSAVER_SHOW_EXTRA);
 /// `screensaver on|off`: the guessed switch only.
 pub const SCREENSAVER_SWITCH: Allowlist = Allowlist::new(&SCREENSAVER_SWITCH_EXTRA);
 
-/// The list of a single-setting subcommand.
-pub fn for_write(w: &Write) -> Allowlist {
-    match w {
-        Write::Brightness(_) => BRIGHTNESS,
-        Write::PortSwitch { .. } => PORT,
-        Write::ChargingMode(_) | Write::CustomPower(_) => CHARGING_MODE,
-        Write::ScreenOff(_) => SCREEN_TIMEOUT,
-        Write::Orientation(_) => ORIENTATION,
-        Write::AutoRotate(_) => AUTO_ROTATE,
+/// What a connection is for: one per subcommand (and per mode of one), each
+/// with its own list. [`crate::connect`] takes a `Kind`, so the list and the
+/// model check ([`crate::model_check`]) always agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Status,
+    Brightness,
+    Port,
+    ChargingMode,
+    ScreenTimeout,
+    Orientation,
+    AutoRotate,
+    PowerCap,
+    Selftest,
+    Bind,
+    OtaDryRun,
+    OtaFlash,
+    ScreensaverDryRun,
+    ScreensaverUpload,
+    ScreensaverShow,
+    ScreensaverSwitch,
+}
+
+impl Kind {
+    #[cfg(test)]
+    pub const ALL: [Kind; 16] = [
+        Kind::Status,
+        Kind::Brightness,
+        Kind::Port,
+        Kind::ChargingMode,
+        Kind::ScreenTimeout,
+        Kind::Orientation,
+        Kind::AutoRotate,
+        Kind::PowerCap,
+        Kind::Selftest,
+        Kind::Bind,
+        Kind::OtaDryRun,
+        Kind::OtaFlash,
+        Kind::ScreensaverDryRun,
+        Kind::ScreensaverUpload,
+        Kind::ScreensaverShow,
+        Kind::ScreensaverSwitch,
+    ];
+
+    /// The kind of a single-setting subcommand.
+    pub fn for_write(w: &Write) -> Kind {
+        match w {
+            Write::Brightness(_) => Kind::Brightness,
+            Write::PortSwitch { .. } => Kind::Port,
+            Write::ChargingMode(_) => Kind::ChargingMode,
+            Write::CustomPower(_) => Kind::PowerCap,
+            Write::ScreenOff(_) => Kind::ScreenTimeout,
+            Write::Orientation(_) => Kind::Orientation,
+            Write::AutoRotate(_) => Kind::AutoRotate,
+        }
+    }
+
+    /// The subcommand as the user typed it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Status => "status",
+            Kind::Brightness => "brightness",
+            Kind::Port => "port",
+            Kind::ChargingMode => "charging-mode",
+            Kind::ScreenTimeout => "screen-timeout",
+            Kind::Orientation => "orientation",
+            Kind::AutoRotate => "auto-rotate",
+            Kind::PowerCap => "power-cap",
+            Kind::Selftest => "selftest",
+            Kind::Bind => "bind",
+            Kind::OtaDryRun => "ota (dry run)",
+            Kind::OtaFlash => "ota --flash",
+            Kind::ScreensaverDryRun => "screensaver upload --dry-run",
+            Kind::ScreensaverUpload => "screensaver upload",
+            Kind::ScreensaverShow => "screensaver show",
+            Kind::ScreensaverSwitch => "screensaver on/off",
+        }
+    }
+
+    /// Whether the connection sends nothing but the handshake and status
+    /// reads.
+    pub fn is_read_only(self) -> bool {
+        matches!(
+            self,
+            Kind::Status | Kind::OtaDryRun | Kind::ScreensaverDryRun
+        )
+    }
+
+    pub fn allowlist(self) -> Allowlist {
+        match self {
+            Kind::Status => STATUS,
+            Kind::Brightness => BRIGHTNESS,
+            Kind::Port => PORT,
+            Kind::ChargingMode | Kind::PowerCap => CHARGING_MODE,
+            Kind::ScreenTimeout => SCREEN_TIMEOUT,
+            Kind::Orientation => ORIENTATION,
+            Kind::AutoRotate => AUTO_ROTATE,
+            Kind::Selftest => SELFTEST,
+            Kind::Bind => BIND_LIST,
+            Kind::OtaDryRun => OTA_DRY_RUN,
+            Kind::OtaFlash => OTA_FLASH,
+            Kind::ScreensaverDryRun => SCREENSAVER_DRY_RUN,
+            Kind::ScreensaverUpload => SCREENSAVER_UPLOAD,
+            Kind::ScreensaverShow => SCREENSAVER_SHOW,
+            Kind::ScreensaverSwitch => SCREENSAVER_SWITCH,
+        }
     }
 }
 
@@ -412,6 +513,19 @@ mod tests {
         assert_eq!(list.entries().count(), 7 + 1 + ota::REQUESTS.len());
     }
 
+    /// A kind is read-only exactly when its list holds the handshake and the
+    /// status read and nothing else, so the model check cannot wave through
+    /// a list that writes.
+    #[test]
+    fn read_only_kinds_have_read_only_lists() {
+        for k in Kind::ALL {
+            let list = k.allowlist();
+            let only_reads = list.entries().count() == HANDSHAKE.len() + 1
+                && ok(&list, FUNCTION_TELEMETRY, GET_ALL_INFO);
+            assert_eq!(k.is_read_only(), only_reads, "{k:?}");
+        }
+    }
+
     #[test]
     fn each_write_passes_its_own_list() {
         let c1 = Port::new(0).unwrap();
@@ -424,7 +538,9 @@ mod tests {
             Write::AutoRotate(false),
             Write::CustomPower(CustomPower::new(2, [65, 0, 0]).unwrap()),
         ] {
-            assert!(ok(&for_write(&w), FUNCTION_TELEMETRY, w.opcode()), "{w:?}");
+            let list = Kind::for_write(&w).allowlist();
+            assert!(ok(&list, FUNCTION_TELEMETRY, w.opcode()), "{w:?}");
+            assert!(!Kind::for_write(&w).is_read_only());
             let in_selftest = !matches!(w, Write::Brightness(_));
             assert_eq!(ok(&SELFTEST, FUNCTION_TELEMETRY, w.opcode()), in_selftest);
         }

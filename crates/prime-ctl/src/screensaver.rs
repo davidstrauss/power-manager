@@ -14,9 +14,10 @@
 //! * `on` / `off` send `02 22`, a guess from the A2345 table; they need
 //!   `--yes`.
 
+use crate::safety::Kind;
 use crate::{
-    connect, describe_reply, guest, now, options, ota, read_snapshot, resolve_id, safety, selftest,
-    Fail, Snapshot, Target, REPLY_TIMEOUT,
+    connect, describe_reply, guest, now, options, ota, read_snapshot, resolve_id, selftest, Fail,
+    Snapshot, Target, REPLY_TIMEOUT,
 };
 use prime_ble::Session;
 use prime_proto::screensaver::picture::{self, Converted, Fit};
@@ -54,6 +55,7 @@ pub struct UploadArgs {
     pub user_id: Option<String>,
     pub guest: bool,
     pub verbose: bool,
+    pub assume_a2687: bool,
     pub fit: Fit,
     pub preview: Option<PathBuf>,
     pub dry_run: bool,
@@ -210,6 +212,7 @@ pub async fn cmd_upload(a: UploadArgs) -> Result<(), Fail> {
         user_id: a.user_id.clone(),
         guest: a.guest,
         verbose: a.verbose,
+        assume_a2687: a.assume_a2687,
     });
     let first = !confirmed_before();
     if a.dry_run {
@@ -239,7 +242,7 @@ pub async fn cmd_upload(a: UploadArgs) -> Result<(), Fail> {
         &target,
         &uid,
         what,
-        safety::SCREENSAVER_UPLOAD,
+        Kind::ScreensaverUpload,
         &options(target.verbose),
     )
     .await?;
@@ -260,14 +263,8 @@ async fn dry_run(c: &Converted, id: u16, target: Option<Target>, first: bool) ->
         Some(t) => {
             need_id(&t)?;
             let (uid, what) = resolve_id(&t)?;
-            let mut s = connect(
-                &t,
-                &uid,
-                what,
-                safety::SCREENSAVER_DRY_RUN,
-                &options(t.verbose),
-            )
-            .await?;
+            let mut s =
+                connect(&t, &uid, what, Kind::ScreensaverDryRun, &options(t.verbose)).await?;
             let r = current(&mut s).await;
             let att_mtu = s.att_mtu();
             let module = s.info().module_version.clone();
@@ -554,14 +551,7 @@ async fn run_upload(s: &mut Session, u: &mut Upload) -> Result<Outcome, Fail> {
 
 pub async fn cmd_show(t: Target, id: u16, crc: u32) -> Result<(), Fail> {
     let (uid, what) = resolve_id(&t)?;
-    let mut s = connect(
-        &t,
-        &uid,
-        what,
-        safety::SCREENSAVER_SHOW,
-        &options(t.verbose),
-    )
-    .await?;
+    let mut s = connect(&t, &uid, what, Kind::ScreensaverShow, &options(t.verbose)).await?;
     let r = async {
         let (_, before) = current(&mut s).await?;
         println!("picture on screen before: {}", describe_current(&before));
@@ -627,14 +617,7 @@ unknown bodies with 0x04 or ignore them.";
     }
     println!("{warning}");
     let (uid, what) = resolve_id(&t)?;
-    let mut s = connect(
-        &t,
-        &uid,
-        what,
-        safety::SCREENSAVER_SWITCH,
-        &options(t.verbose),
-    )
-    .await?;
+    let mut s = connect(&t, &uid, what, Kind::ScreensaverSwitch, &options(t.verbose)).await?;
     let r = async {
         let (b, before) = current(&mut s).await?;
         println!("picture on screen before: {}", describe_current(&before));
@@ -768,6 +751,7 @@ mod tests {
             user_id: None,
             guest: false,
             verbose: false,
+            assume_a2687: false,
             fit: Fit::Letterbox,
             preview: Some(out.clone()),
             dry_run: true,
@@ -796,6 +780,7 @@ mod tests {
             user_id: None,
             guest: false,
             verbose: false,
+            assume_a2687: false,
             fit: Fit::Crop,
             preview: None,
             dry_run: false,
