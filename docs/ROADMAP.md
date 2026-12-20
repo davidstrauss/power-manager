@@ -58,7 +58,9 @@ In order:
    - flash one charger first, behind an explicit warning.
    - **As built:** `prime_proto::ota` (the §7.4 messages and a transfer state machine, unit-tested against a simulated charger) and `prime-ctl ota` ([tools/prime-ctl/](../tools/prime-ctl/README.md#firmware-update-ota-untested-on-hardware)). It takes an `anker-fw download` directory, hashes the images again, checks serial, model and version, and does a dry run unless given `--flash` and the serial number typed at a prompt. Several details of the transfer are guesses (protocol doc §7.7); the open questions are in §7.6.
    - **Next:** a dry run against the charger, then the first flash when Anker offers an update. The app gets a firmware-update UI only after the first successful CLI flash.
-6. **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
+6. **Screensaver image upload** *(built in `bc51e51`, `96be92a` and `c5fbd13`, CLI only; untested on hardware)*: `02 1F`/`02 20`/`02 21`, documented publicly (protocol doc §17).
+   - **As built:** `prime_proto::screensaver` (the conversion to a 240×240 JPEG with crop or letterbox, the request builders and reply parsers, and an upload state machine with ack pacing, restarts and abort, unit-tested against a simulated charger) and `prime-ctl screensaver` ([tools/prime-ctl/](../tools/prime-ctl/README.md#screensaver-experimental-untested-on-hardware)): `upload` with `--dry-run` and `--preview`, `show`, and `on`/`off` (an unverified `02 22`, behind `--yes`). Every subcommand has its own allowlist, and the probe, the app and the other subcommands refuse all four requests.
+   - **Next:** a read-only dry run against the charger, then the first upload. **The app gets a screensaver UI only after a successful CLI test.**
 7. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
 
 ## Proposed

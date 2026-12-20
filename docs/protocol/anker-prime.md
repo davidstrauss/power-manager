@@ -18,12 +18,13 @@ Confidence tags used throughout:
 
 Several public projects drive a real A2687. We read them for facts only and wrote our own code (`crates/prime-proto`, `tools/prime-probe`). §11 lists what they confirm and correct.
 
-- [LYJW131/anker-prime-ble](https://github.com/LYJW131/anker-prime-ble) (`NOTES.md`, `docs/charger.md`, `spec/protocol.json`). It builds on Hyper-Beast's `AnkerPrimeWebBle_A2687.js`.
+- [LYJW131/anker-prime-ble](https://github.com/LYJW131/anker-prime-ble) (`NOTES.md`, `docs/charger.md`, `docs/screensaver.md`, `spec/protocol.json`). It builds on Hyper-Beast's `AnkerPrimeWebBle_A2687.js`.
 - [Hyper-Beast/Anker_Prime_160W_WebBLE](https://github.com/Hyper-Beast/Anker_Prime_160W_WebBLE) (`AnkerPrimeWebBle_A2687.js` and a findings document listing Anker's official command enum).
 - [HYBG-1126/AnkerLinker](https://github.com/HYBG-1126/AnkerLinker) (Go).
-- [djui/ankered](https://github.com/djui/ankered) (Swift, MIT).
+- [djui/ankered](https://github.com/djui/ankered) (Swift, MIT; also the screensaver upload, with test vectors, §17).
 - [jonnytest1/Anker-BLE](https://github.com/jonnytest1/Anker-BLE) (`docs/bluetooth-protocol.md`, MIT).
-- [silviot/anker-bt-charger-webui](https://github.com/silviot/anker-bt-charger-webui) (settings tested on hardware, read back from status).
+- [silviot/anker-bt-charger-webui](https://github.com/silviot/anker-bt-charger-webui) (settings tested on hardware, read back from status; screensaver upload, §17).
+- [qzz0518/Charker](https://github.com/qzz0518/Charker) (MIT), which djui credits as a cross-check for the screensaver arithmetic.
 - didim99's A2687 tool (MIT; marks its tested settings VERIFIED).
 - [thomluther/anker-solix-api](https://github.com/thomluther/anker-solix-api) (MIT): Anker cloud login encryption and endpoints.
 - Anker's public FAQ and product manuals (e.g. the 7 s reset button hold).
@@ -275,7 +276,7 @@ Port index: 0 = C1, 1 = C2, 2 = C3, 3 = C4, 4 = USB-A. Everything in this subsec
 | 02 14 | compatibility mode (A2345); AC light mode (A91B2) | A2 = [!on] (A2345 inverted) |
 | 02 15 | UFCS switch | A2 = [on] |
 | 02 1D | protocol management | A2 = byte list (content unknown) |
-| 02 20 / 02 21 | custom screensaver upload: start / data | 20: A2 = type, A3–A5 = u32 sizes and CRC, A6 = `0A`, A7/A8 = u16 counts. 21: A2 = u16 packet no., A3 = chunk |
+| 02 20 / 02 21 | custom screensaver upload: start / data | 20: A2 = type, A3–A5 = u32 sizes and CRC, A6 = `0A`, A7/A8 = u16 counts. 21: A2 = u16 packet no., A3 = chunk. For the A2687 see §17 |
 | 02 22 | custom screensaver switch | A2 = [on] |
 | 02 23 | connected-device identification switch | A2 = [!on] |
 
@@ -566,7 +567,7 @@ These findings come from the projects in §1. Most have since been confirmed on 
 - **Function type (byte 6) is `0x0F` for post-handshake commands** (`02 00`, `02 0A`, settings, screensaver) and `0x01` for the handshake. Device frames vary bytes 4–6 (`03 01 0F`, `03 01 11`).
 - **The status poll `02 00` body is `A1 01 21, FE 04 <u32>`**, a bare (untyped) timestamp trailer, rather than `F0: 01 00 00 00` + `FE 05 03`. The realtime poll is `02 0A`: `A1 01 21, A2 = bytes "US", A3 = bytes <account ID>, A5 = u8 1, FE 04 <u32>`. AnkerLinker polls both about every 6 s.
 - **The firmware reuses the same GCM nonce for every post-handshake frame**, in both directions. LYJW131 used this to decrypt captures by XOR.
-- **A2687 status TLVs** (`03 00` / `02 00`): `A5`/`A6`/`A7` = C1/C2/C3 port records as typed bytes `04, mode, mV u16, mA u16, cW u16`. `AC`–`AE` = cable descriptors. `B4` = attached-device VID/PID. `A9` = brightness 0–100. `E1` = screensaver cloud id. The A2687 has no numeric temperature.
+- **A2687 status TLVs** (`03 00` / `02 00`): `A5`/`A6`/`A7` = C1/C2/C3 port records as typed bytes `04, mode, mV u16, mA u16, cW u16`. `AC`–`AE` = cable descriptors. `B4` = attached-device VID/PID. `A9` = brightness 0–100. `E1` = the screensaver picture on screen (§17.5). The A2687 has no numeric temperature.
 - Some firmware prefixes multi-part reports with one extra byte before the ciphertext (AnkerLinker retries GCM on `body[1:]`). This is presumably the §5.4 fragment marker; jonnytest1 reads it as high nibble = index, low nibble = total.
 - Advertised name prefix `ASHDJW…` (A2687).
 
@@ -774,3 +775,76 @@ Sources:
 - **App travel mode:** the only place the app sends the custom profile. The allowlist takes `02 06` with a profile only for mode 2 and watts inside the limits in 16.3 (each port 0 or 15–140 W, 160 W total). Before its first write the app saves `AB` and the charging mode (`AA`) to disk. It writes `02 06` with mode 2, profile 1, auto exit off, the computed watts, and the default protocol mask `3B` for each port with a limit (0 for a port at 0 W), and counts the write as applied only when status shows `AA` = 2 and `AB`'s watts match; the 0x04 ack is ignored. When travel mode ends it writes the saved profile back (custom mode with `AB`'s own watts, auto exit and masks, skipped if `AB` already holds them) and then the saved charging mode, the same restore `selftest` does.
 - **`prime-ctl`:** `port`, `charging-mode`, `screen-timeout`, `orientation`, `auto-rotate` (one write each, with read-back and a `RESULT` line); `power-cap` (experimental, restores the mode after 10 s); `selftest`.
 - **`selftest` safety:** it never switches a port that is delivering power (the busiest one is named), and it restores the charging mode about 3 s after changing it. The power-cap step saves `AB` first; afterwards it writes the saved profile back (custom mode with `AB`'s own watts, auto exit and masks), restores the mode again, and prints a `RESULT:` line saying whether `AB` matches what it was (every byte but the active flag). It judges the custom-profile write by the read-back (`AA` = 2 and `AB`'s watts), not by the 0x04 ack. It stops at the first refusal or unexpected read-back and restores, newest first, whatever it changed. Its table prints every status TLV before and each TLV a write changed, so unexplained fields can be matched to settings.
+
+---
+
+## 17. A2687 custom screensaver picture (`02 1F`, `02 20`, `02 21`)
+
+**Not yet run against our charger.** Three public implementations agree byte for byte:
+
+- [LYJW131/anker-prime-ble](https://github.com/LYJW131/anker-prime-ble) (`docs/screensaver.md`, `NOTES.md`, `internal/ff09/cover.go`, `internal/cover/encode.go`) worked out the layouts from captures of the official app and **tested uploads on an A2687** with module firmware v0.0.5.2, with picture ids 1001 and 1002 and no cloud.
+- [djui/ankered](https://github.com/djui/ankered) (MIT; `AnkerProtocol.swift`, `ScreensaverImage.swift`, `ChargerBluetooth.swift`, with hex test vectors that our unit tests reproduce). djui credits [qzz0518/Charker](https://github.com/qzz0518/Charker) as a cross-check.
+- [silviot/anker-bt-charger-webui](https://github.com/silviot/anker-bt-charger-webui) (`src/lib/ff09.js`, `src/views/Screen.svelte`). silviot reports that on module v0.0.3.7 the upload finished but no picture appeared and the connection dropped. On v0.0.5.2 it worked.
+
+Hyper-Beast's findings name `0x021F` only as the multi-parameter screensaver command. Everything below is **Public** unless marked otherwise.
+
+### 17.1 The picture
+
+- A **240×240 baseline JPEG** at quality 85 (all three). Every picture the official app uploaded was 240×240, though its crop overlay is 375 px (LYJW131). Both 4:4:4 and 4:2:0 chroma subsampling display.
+- The official app crops the middle square. Letterbox (the whole picture on black) is our own option.
+- The charger knows a picture by a **16-bit id** the uploader chooses and by the **IEEE CRC-32** (zlib `crc32`) of the whole JPEG, its `hash_code`. LYJW131 matched the CRC on five official pictures.
+- Any id below 65536 works (LYJW131), and `E1` reports only 16 bits. silviot uses 1000 + a random number below 60000, and djui uses the CRC.
+- The charger keeps **4 pictures**, and a fifth upload overwrites the oldest (LYJW131).
+- The largest upload seen in public is 25 397 bytes (an official one). The charger's limit is unknown.
+
+### 17.2 Sequence
+
+All three requests use function byte `0x0F` and the session key, like every post-handshake A2687 command. Replies come back as `0A 1F`, `0A 20` and `0A 21`: a result byte, then `A1 01 31`, then (on `0A 21`) `A2` = u16.
+
+1. **`02 1F` select**, 47 bytes: `A1 01 21, A3 02 01 03` (type 3 = custom picture), `A4 05 04 <id u32 LE>, A5 05 04 <CRC u32 LE>, FD 11 00 "SmallChargingUrl"` (a text TLV, type 0), `FE 05 03 <time u32>`. The trailer is the **typed** form, not the bare `FE 04` of the settings writes. A new id gets `11` (no such picture); a stored one gets `00`, and the charger shows it.
+2. **`02 20` start**, 49 bytes: `A1 01 21, A2 02 01 01` (meaning unknown), `A3 05 04 <id>, A4 05 04 <CRC>, A5 05 03 <JPEG size u32>, A6 02 01 0A` (ack every 10 chunks), `A7 03 02 9C 00` (chunk size 156), `A8 03 02 <chunk count u16>, FE 05 03 <time>`. The reply is `00`.
+3. **`02 21` data**, 167 bytes, one per chunk: `A1 01 21, A2 03 02 <index u16, from 0>, A3 9D 04 <156 bytes>`. The last chunk is zero-padded to 156 bytes, and there is **no timestamp**. The first official packet's data starts `FF D8 FF E0`.
+4. The charger acks after every 10th chunk (`00 A1 01 31 A2 03 02 <next index>`) and after the last (`10 A1 01 31 A2 03 02 <count>`, `10` = stored). The sender must wait for each ack.
+5. After the last ack the charger writes the picture to flash, then switches to it and updates `E1`. silviot sends one more `02 1F` after the upload; ours sends it only if `E1` has not changed within 8 s.
+
+On the wire the three are 73, 75 and 193 bytes (LYJW131), well under the 292-byte limit of an ATT MTU of 295.
+
+### 17.3 Result codes
+
+| Code | Meaning |
+|---|---|
+| `00` | ok (and, after `02 1F`, the picture is stored) |
+| `04` | empty or malformed body |
+| `10` | last chunk: picture stored |
+| `11` | `02 1F`: no picture under this id |
+| `12` | overrun: chunks were sent without waiting for the acks |
+
+### 17.4 Timing
+
+The public tools wait 150 ms after the select reply, 200 ms after the start reply and 40 ms between chunks that get no ack. They allow 5 s for each ack and 10 s for the last one, because of the flash write; LYJW131 saw 3.6 s for an 8.6 KB picture. `prime-ctl` uses the same values.
+
+### 17.5 Status TLV `E1`
+
+Ten bytes, sometimes after a `04` type byte: a flag word (seen `00 03` and `80 03`, meaning unknown), the **id** as u16 LE, then six zero bytes (LYJW131, djui, silviot). It names the picture on screen. The CRC is not in it.
+
+### 17.6 Not used, and guesses
+
+- **`02 22`** "custom screensaver switch" (`A2` = on) appears only in the A2345 table (§6.1). **No public A2687 source uses it** (Unverified). `prime-ctl screensaver on|off` sends `A1 01 21, A2 02 01 <0/1>, FE 04 <time>`, the envelope of the §16 writes, behind `--yes`, and reports which status TLVs changed.
+- **`02 02`** on the A2687 is the language write (`B0`, §16.2), not a screensaver read, so nothing sends it.
+- Our own choices (Unverified, not from any source): the 60 000-byte JPEG cap; the default id 1000 + CRC mod 60000 (the same picture gets the same id again); the letterbox fit; quality steps 85 → 45 if a JPEG is over the cap; and, on a missing ack, an overrun or a short ack, **restarting the whole transfer from `02 20`**, at most twice. No public source resumes from an index.
+- No abort command is known. Stopping leaves a partial picture in a slot that a later upload overwrites (Unverified).
+
+### 17.7 Open questions for the device
+
+1. Does our charger's module firmware (the read-only dry run prints it) behave like v0.0.5.2? On v0.0.3.7 silviot saw no picture appear.
+2. Does `E1` switch by itself after the last ack, or only after the extra `02 1F`?
+3. What do `E1`'s flag word and `02 20`'s `A2` mean? Is there a size limit?
+4. Does the A2687 answer `02 22` at all, and what changes?
+5. After an overrun or a missing ack, does a fresh `02 20` with the same id start clean?
+
+### 17.8 What `prime-ctl` and the app do
+
+- **`prime-ctl screensaver upload`** converts the picture (applying EXIF orientation, then crop or letterbox, 240×240, JPEG quality 85) and can write a PNG preview of the JPEG decoded again. `--dry-run` sends nothing without an address. With an address it sends only the handshake and `02 00`, and prints `E1`, the module firmware and the MTU. A real upload prints `EXPERIMENTAL` and needs `--yes` until one upload has worked. It reads `E1`, sends select, start and the chunks paced as above, reads `E1` until it shows the new id, and prints a `RESULT` line. Ctrl-C stops sending at once.
+- **`screensaver show`** sends `02 1F` for a stored id and CRC. **`screensaver on|off`** send `02 22` (the guess above).
+- Each has its own allowlist: upload = status + `02 1F`/`02 20`/`02 21`, show = status + `02 1F`, on/off = status + `02 22`, dry run = status only. Tests check that `prime-probe`, the app, the handshake list and every other `prime-ctl` list refuse all four.
+- **The app** has no screensaver UI yet. It follows a successful CLI test (roadmap item 6).

@@ -22,6 +22,10 @@ For the experimental guest mode it also has `guest-id` and `bind` (see
 told otherwise, and asks you to type the serial number before it flashes. See
 [Firmware update](#firmware-update-ota-untested-on-hardware).
 
+`screensaver upload` puts your own picture on the charger's screen. It is **EXPERIMENTAL
+and untested on this charger**. Its `--dry-run --preview` converts the picture without
+Bluetooth. See [Screensaver](#screensaver-experimental-untested-on-hardware).
+
 It uses the shared `prime-ble` session (`crates/prime-ble`) and the protocol code in
 `crates/prime-proto`. The protocol notes are in
 [docs/protocol/anker-prime.md](../../docs/protocol/anker-prime.md); the brightness write is
@@ -47,10 +51,16 @@ reaches Bluetooth.
 | `guest-id` | nothing (no Bluetooth) |
 | `ota` (dry run, the default) | the same as `status` |
 | `ota --flash`, after you type the serial number | the same as `status`, plus the firmware-update requests `00 89`, `00 2E`, `00 2F`, `00 63` and `00 64` |
+| `screensaver upload --dry-run` without an address | nothing (no Bluetooth) |
+| `screensaver upload --dry-run` with an address | the same as `status` |
+| `screensaver upload` | the same as `status`, plus `02 1F` (select picture), `02 20` (start transfer) and `02 21` (picture data) |
+| `screensaver show` | the same as `status`, plus `02 1F` |
+| `screensaver on`, `screensaver off` (only with `--yes`) | the same as `status`, plus `02 22` (screensaver switch, unverified on the A2687) |
 
 No subcommand can send a factory reset, language, port priority or port timers, protocol
-management, Wi-Fi or screensaver commands, and only `ota --flash` can send firmware-update
-requests (tests check that every other list, `prime-probe`'s included, refuses them). The
+management or Wi-Fi commands. Only `ota --flash` can send firmware-update requests, and only
+the `screensaver` subcommands can send screensaver requests, each just its own (tests check
+that every other list, `prime-probe`'s and the app's included, refuses them). The
 tool does not turn the Bluetooth adapter on or off and does not pair at the operating-system
 level.
 
@@ -267,8 +277,93 @@ dry run's, if anything fails or a check says something unexpected.
 Exit codes: 0 = done (dry run: every check passed); 1 = refused, failed or cancelled;
 2 = file or Bluetooth setup problem.
 
+## Screensaver (experimental, untested on hardware)
+
+`screensaver upload` turns a picture (PNG, JPEG, GIF, BMP or WebP) into what the A2687
+shows: it applies the EXIF orientation, makes the picture square, scales it to 240x240 and
+encodes it as a baseline JPEG. Then it sends that JPEG in 156-byte chunks, following
+protocol doc §17. The transfer comes from public implementations, one of them tested on
+an A2687 with module firmware v0.0.5.2. **It has not been run against this charger yet.**
+
+- `--fit crop` (the default) keeps the middle square, as the official app does.
+  `--fit letterbox` keeps the whole picture and fills the rest with black.
+- The charger keeps four pictures. A new one replaces the oldest and nothing else is
+  touched. A picture is known by its id (1-65535, by default derived from the CRC) and
+  the CRC-32 of the JPEG. `upload` prints both.
+- Status TLV `E1` names the picture on screen. It is read before and after, and only a
+  changed `E1` showing the new id counts as success.
+- The first real upload prints `EXPERIMENTAL` and needs `--yes`. After one upload has
+  worked (recorded in `/state`), `--yes` is no longer needed.
+- Ctrl-C stops sending at once. No abort command is known, so the charger is left to time
+  out and keeps its old picture.
+
+### Steps
+
+From the repository root, with the image built. Put the picture in the current directory
+(here `photo.jpg`). Replace `AA:BB:CC:DD:EE:FF` with the charger's address and
+`YOUR_ACCOUNT_ID` with your account ID.
+
+1. Convert only, with no Bluetooth. The picture is mounted read-only and the preview is
+   written to `./out`:
+
+   ```sh
+   mkdir -p out
+   podman run --rm -it --userns=keep-id --security-opt label=disable \
+     -v ./photo.jpg:/in/photo.jpg:ro \
+     -v ./out:/out \
+     localhost/prime-ctl screensaver upload /in/photo.jpg --dry-run --preview /out/preview.png
+   ```
+
+   Open `out/preview.png`. It is the JPEG that would be sent, decoded again. Check that
+   it is upright and the colours are right. Try `--fit letterbox` if the crop cuts off too
+   much.
+
+2. Read-only check on the charger (handshake and one status read). It prints the picture
+   on screen (`E1`), the module firmware and the link's MTU:
+
+   ```sh
+   podman run --rm -it --userns=keep-id --security-opt label=disable \
+     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket \
+     -v prime-ctl-state:/state \
+     -v ./photo.jpg:/in/photo.jpg:ro \
+     localhost/prime-ctl screensaver upload /in/photo.jpg AA:BB:CC:DD:EE:FF --user-id YOUR_ACCOUNT_ID --dry-run
+   ```
+
+3. Upload. Use the same command without `--dry-run`, plus `--yes`. Add `--verbose` the first
+   time:
+
+   ```sh
+   podman run --rm -it --userns=keep-id --security-opt label=disable \
+     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket \
+     -v prime-ctl-state:/state \
+     -v ./photo.jpg:/in/photo.jpg:ro \
+     localhost/prime-ctl screensaver upload /in/photo.jpg AA:BB:CC:DD:EE:FF --user-id YOUR_ACCOUNT_ID --yes --verbose
+   ```
+
+   It prints the progress and every ack, then `E1` after the transfer. The last line starts
+   with `RESULT:`. A picture of about 10 KB takes a few seconds, most of it the charger
+   writing to flash after the last chunk.
+
+4. Show a stored picture again, by the id and CRC that `upload` printed:
+
+   ```sh
+   prime-ctl screensaver show AA:BB:CC:DD:EE:FF --id 30174 --crc 5A2F4C56 --user-id YOUR_ACCOUNT_ID
+   ```
+
+   If the charger answers `11`, the picture is no longer stored, and you need to upload it
+   again.
+
+`screensaver on` / `off` send `02 22`, a command that no public A2687 source uses. They
+need `--yes`, print the status TLVs that changed, and say so if nothing changed. Try them
+only after an upload has worked.
+
+Exit codes: 0 = done (the new picture is in `E1`; dry run: it converts); 1 = refused,
+failed or not confirmed; 2 = file or Bluetooth setup problem.
+
 ## What to paste back
 
 - The full output of `status` and `brightness` (the ID is masked).
 - If anything fails: the same command with `--verbose`.
 - For `bind`: the full output (it is always verbose).
+- For `screensaver upload`: the full output of the read-only check and of the upload with
+  `--verbose`, and whether the picture appeared on the screen.
