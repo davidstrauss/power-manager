@@ -10,6 +10,7 @@
 use anker_cloud::{FirmwareImage, OtaUpdate};
 use prime_proto::ota::ImageKind;
 use prime_update::firmware::{classify, compare_versions};
+use prime_update::screensaver::{Verdict, TESTED_MODULE};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -18,6 +19,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Firmware,
+    Picture,
 }
 
 /// Where an operation stands, for the progress rows.
@@ -172,6 +174,50 @@ pub const AFTER_STOP: &str = "Nothing more was sent. The charger should time out
 its current firmware (unverified). Leave it plugged in for a few minutes; if it does not come \
 back, unplug it for 10 seconds.";
 
+/// Largest picture file read.
+pub const MAX_PICTURE_FILE: usize = 64 << 20;
+
+/// The Screen Picture group's description.
+pub const PICTURE_NOTE: &str = "Experimental: uploading a picture from this app has not been \
+tested on a real charger yet. It follows public descriptions of the upload. The picture goes \
+into one of the charger's four picture slots, replacing the oldest; it does not touch the \
+firmware or the charging settings. Close the Anker app on your phone first.";
+
+/// What Cancel does during the upload.
+pub const PICTURE_CANCEL_EXPLAINED: &str = "Cancel stops sending at once; the charger keeps \
+the picture it shows.";
+
+/// After an upload stopped part way.
+pub const PICTURE_AFTER_STOP: &str = "Nothing more was sent. The charger keeps its other \
+pictures; the slot being written holds part of a picture until a later upload replaces it.";
+
+/// The result of an upload whose chunks were all acknowledged, from what
+/// status `E1` said afterwards. `old_module`: the charger's module firmware
+/// is older than the one the upload was tested on.
+pub fn picture_result(verdict: &Verdict, old_module: bool) -> Result<String, String> {
+    let hint = if old_module {
+        format!(
+            " Its module firmware is older than {TESTED_MODULE}, the version the upload was \
+             tested on; updating the charger may help."
+        )
+    } else {
+        String::new()
+    };
+    match verdict {
+        Verdict::Changed { .. } | Verdict::Shows => {
+            Ok("The charger shows the new picture. The upload worked.".into())
+        }
+        Verdict::NoE1 => Err(format!(
+            "The charger took the whole picture, but does not report which picture it shows, \
+             so the upload cannot be confirmed. Look at the charger's screen.{hint}"
+        )),
+        Verdict::Other(_) => Err(format!(
+            "The charger took the whole picture, but still reports another picture on its \
+             screen. Look at the charger's screen.{hint}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +308,22 @@ mod tests {
         assert_eq!(size_text(1_234_567), "1.2 MB");
         assert_eq!(size_text(23_001), "24 kB");
         assert_eq!(cloud_version("v1.6.1.0"), "1.6.1.0");
+    }
+
+    #[test]
+    fn a_picture_counts_only_when_status_shows_it() {
+        assert!(picture_result(&Verdict::Changed { from: 1, to: 2 }, false).is_ok());
+        assert!(picture_result(&Verdict::Shows, true).is_ok());
+        let no_e1 = picture_result(&Verdict::NoE1, false).unwrap_err();
+        assert!(!no_e1.contains(TESTED_MODULE));
+        let other = picture_result(
+            &Verdict::Other(
+                prime_proto::screensaver::Current::parse(&[0x80, 3, 5, 0, 0, 0, 0, 0, 0, 0])
+                    .unwrap(),
+            ),
+            true,
+        )
+        .unwrap_err();
+        assert!(other.contains(TESTED_MODULE));
     }
 }

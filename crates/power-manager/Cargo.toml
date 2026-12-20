@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-prime-proto.workspace = true
+# With picture conversion, for the screen picture upload.
+prime-proto = { workspace = true, features = ["image"] }
 prime-ble.workspace = true
 prime-update.workspace = true
 anker-cloud.workspace = true

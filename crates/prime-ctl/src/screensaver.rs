@@ -26,6 +26,7 @@ use prime_proto::screensaver::{
 };
 use prime_update::screensaver::Verdict;
 pub use prime_update::screensaver::{module_older_than_tested, TESTED_MODULE};
+use prime_update::status::ConfirmNote;
 use prime_update::{drive, status};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -350,21 +351,16 @@ async fn upload(s: &mut Session, c: &Converted, id: u16) -> Result<String, Fail>
         "every chunk acknowledged; the last ack was 0x{final_result:02X} ({})",
         result::name(final_result)
     );
-    // The screen should switch by itself; look for the id in E1.
-    let mut after = watch_for(s, id, CONFIRM_WITHIN).await?;
-    if after.as_ref().map(|c| c.id) != Some(id) {
-        println!("E1 does not show id {id} yet; selecting it with 02 1F ...");
-        let r = s
-            .request(
-                screensaver::FUNCTION,
-                screensaver::SELECT,
-                &screensaver::select_body(u32::from(id), c.picture.crc(), now()),
-                REPLY_TIMEOUT,
-            )
-            .await?;
-        println!("  {}", describe_select(&r));
-        after = watch_for(s, id, CONFIRM_WITHIN).await?;
-    }
+    // The screen should switch by itself; look for the id in E1, and
+    // select it if it does not show.
+    let after = status::confirm_picture(s, id, c.picture.crc(), CONFIRM_WITHIN, |n| match n {
+        ConfirmNote::ReadFailed(e) => println!("  status read failed: {e}"),
+        ConfirmNote::Selecting => {
+            println!("E1 does not show id {id} yet; selecting it with 02 1F ...")
+        }
+        ConfirmNote::Selected(r) => println!("  {}", describe_select(r)),
+    })
+    .await?;
     verdict(id, c.picture.crc(), &before, &after)
 }
 

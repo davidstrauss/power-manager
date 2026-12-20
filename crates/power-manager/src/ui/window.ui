@@ -611,6 +611,169 @@
                                   </object>
                                 </child>
                                 <child>
+                                  <object class="AdwPreferencesGroup" id="picture_group">
+                                    <property name="title">Screen Picture</property>
+                                    <child>
+                                      <object class="AdwActionRow" id="picture_file_row">
+                                        <property name="title">Picture</property>
+                                        <property name="subtitle">None chosen</property>
+                                        <property name="use-markup">False</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="picture_choose_button">
+                                            <property name="label">C_hoose Picture…</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Choose a picture for the charger's screen</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwComboRow" id="picture_fit_row">
+                                        <property name="title">_Fit</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="model">
+                                          <object class="GtkStringList">
+                                            <items>
+                                              <item>Crop to Square</item>
+                                              <item>Letterbox</item>
+                                            </items>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkListBoxRow" id="picture_preview_row">
+                                        <property name="visible">False</property>
+                                        <property name="activatable">False</property>
+                                        <property name="selectable">False</property>
+                                        <property name="child">
+                                          <object class="GtkBox">
+                                            <property name="orientation">vertical</property>
+                                            <property name="spacing">8</property>
+                                            <property name="margin-start">12</property>
+                                            <property name="margin-end">12</property>
+                                            <property name="margin-top">12</property>
+                                            <property name="margin-bottom">12</property>
+                                            <child>
+                                              <object class="GtkFrame">
+                                                <property name="halign">center</property>
+                                                <property name="child">
+                                                  <object class="GtkPicture" id="picture_preview">
+                                                    <property name="width-request">240</property>
+                                                    <property name="height-request">240</property>
+                                                    <property name="can-shrink">False</property>
+                                                    <property name="content-fit">fill</property>
+                                                    <accessibility>
+                                                      <property name="label">Preview of the picture as the charger will show it</property>
+                                                    </accessibility>
+                                                  </object>
+                                                </property>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkLabel" id="picture_preview_caption">
+                                                <property name="wrap">True</property>
+                                                <property name="justify">center</property>
+                                                <style>
+                                                  <class name="dim-label"/>
+                                                  <class name="caption"/>
+                                                </style>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="picture_upload_row">
+                                        <property name="title">Charger Screen</property>
+                                        <property name="use-markup">False</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="picture_upload_button">
+                                            <property name="label">_Upload to Charger</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Upload the picture to the charger</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkListBoxRow" id="picture_progress_row">
+                                        <property name="visible">False</property>
+                                        <property name="activatable">False</property>
+                                        <property name="selectable">False</property>
+                                        <property name="child">
+                                          <object class="GtkBox">
+                                            <property name="orientation">vertical</property>
+                                            <property name="spacing">10</property>
+                                            <property name="margin-start">12</property>
+                                            <property name="margin-end">12</property>
+                                            <property name="margin-top">10</property>
+                                            <property name="margin-bottom">12</property>
+                                            <child>
+                                              <object class="GtkBox">
+                                                <property name="spacing">12</property>
+                                                <child>
+                                                  <object class="GtkBox">
+                                                    <property name="orientation">vertical</property>
+                                                    <property name="spacing">3</property>
+                                                    <property name="hexpand">True</property>
+                                                    <property name="valign">center</property>
+                                                    <child>
+                                                      <object class="GtkLabel" id="picture_progress_title">
+                                                        <property name="xalign">0</property>
+                                                        <property name="wrap">True</property>
+                                                      </object>
+                                                    </child>
+                                                    <child>
+                                                      <object class="GtkLabel" id="picture_progress_detail">
+                                                        <property name="xalign">0</property>
+                                                        <property name="wrap">True</property>
+                                                        <style>
+                                                          <class name="dim-label"/>
+                                                          <class name="caption"/>
+                                                        </style>
+                                                      </object>
+                                                    </child>
+                                                  </object>
+                                                </child>
+                                                <child>
+                                                  <object class="GtkButton" id="picture_cancel_button">
+                                                    <property name="label">_Cancel</property>
+                                                    <property name="use-underline">True</property>
+                                                    <property name="valign">center</property>
+                                                    <property name="tooltip-text">Stop sending at once; the charger keeps the picture it shows</property>
+                                                    <accessibility>
+                                                      <property name="label">Cancel the picture upload</property>
+                                                    </accessibility>
+                                                  </object>
+                                                </child>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkProgressBar" id="picture_bar">
+                                                <accessibility>
+                                                  <property name="label">Picture upload progress</property>
+                                                </accessibility>
+                                              </object>
+                                            </child>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
                                   <object class="PmPortGroup" id="port1"/>
                                 </child>
                                 <child>

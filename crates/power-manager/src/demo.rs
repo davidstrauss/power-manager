@@ -125,6 +125,8 @@ const DOWNLOAD_SECS: u32 = 2;
 /// The fake transfer: seconds of sending, packets, and the restart.
 const FLASH_SECS: u32 = 20;
 const FLASH_PACKETS: u16 = 1639;
+/// Seconds the fake picture upload takes.
+const PICTURE_SECS: u32 = 8;
 const REBOOT_SECS: u32 = 4;
 
 /// The made-up update the demo offers.
@@ -138,6 +140,57 @@ fn demo_offer() -> Offer {
                 .into(),
         ),
     }
+}
+
+/// A made-up 3:2 picture for the screen picture screenshot, as a BMP file
+/// (24 bits, rows bottom up):
+/// a sunset over hills, so that crop and letterbox differ.
+pub fn sample_picture() -> Vec<u8> {
+    const W: u32 = 360;
+    const H: u32 = 240;
+    let row = (W * 3).div_ceil(4) * 4;
+    let size = 54 + row * H;
+    let mut b = Vec::with_capacity(size as usize);
+    b.extend_from_slice(b"BM");
+    for v in [size, 0, 54, 40] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&(W as i32).to_le_bytes());
+    b.extend_from_slice(&(H as i32).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, row * H, 2835, 2835, 0, 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let mix = |a: f64, c: f64, t: f64| (a + (c - a) * t.clamp(0.0, 1.0)) as u8;
+    // Rows are stored bottom up.
+    for y in (0..H).rev() {
+        let (fy, start) = (f64::from(y), b.len());
+        for x in 0..W {
+            let fx = f64::from(x);
+            let t = fy / f64::from(H);
+            let hill = 170.0 + 22.0 * (fx / 55.0).sin() + 10.0 * (fx / 23.0).cos();
+            let far = 150.0 + 18.0 * (fx / 80.0 + 1.0).sin();
+            let sun = ((fx - 250.0).powi(2) + (fy - 120.0).powi(2)).sqrt();
+            let (r, g, bl) = if fy > hill {
+                (30, 45, 60)
+            } else if fy > far {
+                (70, 60, 95)
+            } else if sun < 34.0 {
+                (255, 236, 170)
+            } else {
+                let glow = (1.0 - sun / 140.0).max(0.0) * 0.5;
+                (
+                    mix(f64::from(mix(60.0, 250.0, t * 1.6)), 255.0, glow),
+                    mix(f64::from(mix(40.0, 140.0, t * 1.4)), 220.0, glow),
+                    mix(120.0, 90.0, t),
+                )
+            };
+            b.extend_from_slice(&[bl, g, r]);
+        }
+        b.resize(start + row as usize, 0);
+    }
+    b
 }
 
 fn op_event(session: u64, e: OpEvent) -> Event {
@@ -356,6 +409,8 @@ struct DemoOp {
     /// Seconds since it started.
     step: u32,
     cancelled: bool,
+    /// Packets (firmware) or chunks (picture) to send.
+    total: u16,
 }
 
 struct Demo {
@@ -623,7 +678,14 @@ impl Demo {
                     ));
                     return;
                 }
-                self.start_op(Op::Firmware, session);
+                self.start_op(Op::Firmware, session, FLASH_PACKETS);
+            }
+            Cmd::UploadPicture { session, jpeg } => {
+                if self.op.is_some() {
+                    return;
+                }
+                let chunks = prime_proto::screensaver::chunk_count(jpeg.len());
+                self.start_op(Op::Picture, session, chunks.max(1) as u16);
             }
             Cmd::CancelTransfer => {
                 if let Some(o) = self.op.as_mut() {
@@ -637,13 +699,14 @@ impl Demo {
 
     /// Start a simulated operation: the charger page's session ends, as in
     /// the real backend, and comes back when it is over.
-    fn start_op(&mut self, op: Op, session: u64) {
+    fn start_op(&mut self, op: Op, session: u64, total: u16) {
         self.end_session();
         self.op = Some(DemoOp {
             op,
             session,
             step: 0,
             cancelled: false,
+            total,
         });
     }
 
@@ -666,10 +729,11 @@ impl Demo {
             }
         }
         let Some(o) = self.op.as_mut() else { return };
-        let (session, op, step, cancelled) = (o.session, o.op, o.step, o.cancelled);
+        let (session, op, step, cancelled, total) = (o.session, o.op, o.step, o.cancelled, o.total);
         o.step += 1;
-        let (sending, total) = match op {
-            Op::Firmware => (FLASH_SECS, FLASH_PACKETS),
+        let sending = match op {
+            Op::Firmware => FLASH_SECS,
+            Op::Picture => PICTURE_SECS,
         };
         let progress = |title: &str, fraction: Option<f64>, left: Option<u32>| {
             op_event(
@@ -689,6 +753,7 @@ impl Demo {
             _ if cancelled => {
                 let what = match op {
                     Op::Firmware => update::AFTER_STOP,
+                    Op::Picture => update::PICTURE_AFTER_STOP,
                 };
                 Some(finished(
                     false,
@@ -702,10 +767,14 @@ impl Demo {
             s if s <= sending => Some(progress(
                 match op {
                     Op::Firmware => "Sending the update",
+                    Op::Picture => "Sending the picture",
                 },
                 Some(f64::from(sent(s)) / f64::from(total)),
                 Some(sending - s + 1),
             )),
+            s if op == Op::Picture && s == sending + 1 => {
+                Some(progress("Checking the charger's screen", None, None))
+            }
             s if op == Op::Firmware && s <= sending + REBOOT_SECS => Some(progress(
                 "Installing: the charger restarts",
                 None,
@@ -720,6 +789,10 @@ impl Demo {
                             "The charger now runs firmware {} (it had {was}). The update worked.",
                             FirmwareVersion(NEW_FIRMWARE)
                         )
+                    }
+                    Op::Picture => {
+                        update::picture_result(&prime_update::screensaver::Verdict::Shows, false)
+                            .unwrap_or_default()
                     }
                 };
                 Some(finished(true, message))

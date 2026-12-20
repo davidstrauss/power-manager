@@ -7,7 +7,7 @@ use prime_proto::a2687::Status;
 use prime_proto::frame::FUNCTION_TELEMETRY;
 use prime_proto::opcodes::GET_ALL_INFO;
 use prime_proto::requests::{self, StatusBody};
-use prime_proto::screensaver::Current;
+use prime_proto::screensaver::{self, Current};
 use prime_proto::tlv::Tlv;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
@@ -105,4 +105,41 @@ pub async fn watch_picture(
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// What [`confirm_picture`] is doing, for the caller to report.
+pub enum ConfirmNote<'a> {
+    /// A status read failed.
+    ReadFailed(&'a str),
+    /// `E1` does not show the picture yet; selecting it with `02 1F`.
+    Selecting,
+    /// The charger's answer to `02 1F` (`None`: no answer).
+    Selected(&'a Option<Incoming>),
+}
+
+/// After every chunk of picture `id` was acknowledged: watch `E1` for
+/// `within`; if it does not show `id`, select the picture with `02 1F` and
+/// watch again. Returns the last `E1` seen.
+pub async fn confirm_picture(
+    s: &mut Session,
+    id: u16,
+    crc: u32,
+    within: Duration,
+    mut on_note: impl FnMut(ConfirmNote<'_>),
+) -> Result<Option<Current>, prime_ble::Error> {
+    let after = watch_picture(s, id, within, |e| on_note(ConfirmNote::ReadFailed(e))).await?;
+    if after.as_ref().map(|c| c.id) == Some(id) {
+        return Ok(after);
+    }
+    on_note(ConfirmNote::Selecting);
+    let r = s
+        .request(
+            screensaver::FUNCTION,
+            screensaver::SELECT,
+            &screensaver::select_body(u32::from(id), crc, now()),
+            REPLY_TIMEOUT,
+        )
+        .await?;
+    on_note(ConfirmNote::Selected(&r));
+    watch_picture(s, id, within, |e| on_note(ConfirmNote::ReadFailed(e))).await
 }

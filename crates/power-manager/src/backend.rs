@@ -23,6 +23,7 @@ use prime_proto::opcodes::{
 };
 use prime_proto::ota::{self, OtaConfig, Transfer};
 use prime_proto::requests::{self, StatusBody};
+use prime_proto::screensaver::{self, Current, Picture, Upload, UploadConfig, UploadError};
 use prime_proto::settings::{CustomPower, Write};
 use prime_update::firmware::{self, ChargerFacts, Policy};
 use prime_update::{drive, status as readback};
@@ -88,6 +89,24 @@ static FIRMWARE_EXTRA: [Entry; 4] = [
     telemetry(ota::MCU_DATA, "firmware update: 00 64 MCU image data"),
 ];
 pub const FIRMWARE_ALLOWLIST: Allowlist = Allowlist::new(&FIRMWARE_EXTRA);
+
+/// The screen picture upload's own list, used only for the session of an
+/// upload the user started: the handshake, read all info, and the upload
+/// (§17): select `02 1F`, transfer start `02 20` and transfer data `02 21`.
+/// The unverified on/off request `02 22` is not on it.
+static PICTURE_EXTRA: [Entry; 4] = [
+    telemetry(GET_ALL_INFO, "read: get all device info"),
+    telemetry(screensaver::SELECT, "screen picture: 02 1F select"),
+    telemetry(
+        screensaver::TRANSFER_START,
+        "screen picture: 02 20 transfer start",
+    ),
+    telemetry(
+        screensaver::TRANSFER_DATA,
+        "screen picture: 02 21 transfer data",
+    ),
+];
+pub const PICTURE_ALLOWLIST: Allowlist = Allowlist::new(&PICTURE_EXTRA);
 
 /// The allowlist for a model's support level: the full one only for a tested
 /// model, the read-only one for an untested model, and none at all (no
@@ -254,6 +273,12 @@ pub enum Cmd {
     InstallFirmware {
         session: u64,
         typed_serial: String,
+    },
+    /// Upload `jpeg` (already converted to 240×240) as the charger's screen
+    /// picture. `session` as for [`Cmd::InstallFirmware`].
+    UploadPicture {
+        session: u64,
+        jpeg: Vec<u8>,
     },
     /// Stop the transfer under way.
     CancelTransfer,
@@ -438,6 +463,24 @@ struct FirmwareFound {
 struct OpRunning {
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
+}
+
+/// What an operation's task needs to open its own session.
+struct OpLink {
+    addr: prime_ble::Address,
+    user_id: String,
+    /// Becomes true when the user cancels.
+    cancelled: watch::Receiver<bool>,
+}
+
+/// Sends a charger page event for one session.
+type ChargerSender = std::sync::Arc<dyn Fn(ChargerEvent) + Send + Sync>;
+
+fn charger_sender(ev: &EventTx, session: u64) -> ChargerSender {
+    let ev = ev.clone();
+    std::sync::Arc::new(move |event| {
+        let _ = ev.try_send(Event::Charger { session, event });
+    })
 }
 
 struct Backend {
@@ -856,6 +899,7 @@ impl Backend {
                 session,
                 typed_serial,
             } => self.install_firmware(session, typed_serial).await,
+            Cmd::UploadPicture { session, jpeg } => self.upload_picture(session, jpeg).await,
             Cmd::CancelTransfer => {
                 if let Some(o) = &self.op {
                     let _ = o.cancel.send(true);
@@ -934,45 +978,86 @@ impl Backend {
     /// downloaded; the transfer's task checks serial, model and version
     /// again on its own session.
     async fn install_firmware(&mut self, session: u64, typed_serial: String) {
-        let ev = self.ev.clone();
-        let send = move |event: ChargerEvent| {
-            let _ = ev.try_send(Event::Charger { session, event });
+        let Some(dir) = self.firmware.as_ref().and_then(|f| f.dir.clone()) else {
+            if !self.busy() {
+                op_finished(
+                    &*charger_sender(&self.ev, session),
+                    Op::Firmware,
+                    false,
+                    "Download the update first.",
+                );
+            }
+            return;
         };
+        self.start_op(Op::Firmware, session, move |link, send| async move {
+            let send = |e| send(e);
+            flash(
+                link.addr,
+                &link.user_id,
+                &dir,
+                typed_serial.trim(),
+                link.cancelled,
+                &send,
+            )
+            .await
+        })
+        .await;
+    }
+
+    /// Upload a screen picture the user chose: the charger page's session
+    /// ends, and a session with [`PICTURE_ALLOWLIST`] is opened for the
+    /// upload only. Refused unless the model is Supported.
+    async fn upload_picture(&mut self, session: u64, jpeg: Vec<u8>) {
+        self.start_op(Op::Picture, session, move |link, send| async move {
+            let send = |e| send(e);
+            send_picture(link.addr, &link.user_id, jpeg, link.cancelled, &send).await
+        })
+        .await;
+    }
+
+    /// Run `work` as operation `op` on a task of its own, after ending the
+    /// charger page's session; when it ends, report its result and connect
+    /// again as `session`. Refused while another operation runs, and unless
+    /// the charger is a Supported model with a user id.
+    async fn start_op<F, Fut>(&mut self, op: Op, session: u64, work: F)
+    where
+        F: FnOnce(OpLink, ChargerSender) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<String, String>> + Send,
+    {
         if self.busy() {
             return;
         }
-        let dir = self.firmware.as_ref().and_then(|f| f.dir.clone());
-        let link = match (self.link.clone(), dir) {
-            (Some(l), Some(_)) if connect_refusal(l.model.as_deref()).is_some() => {
-                op_finished(&send, Op::Firmware, false, NOT_SUPPORTED);
-                return;
-            }
-            (Some(l), Some(dir)) => (l, dir),
-            _ => {
-                op_finished(&send, Op::Firmware, false, "Download the update first.");
-                return;
-            }
+        let send = charger_sender(&self.ev, session);
+        let refused = |send: &ChargerSender| op_finished(&**send, op, false, NOT_SUPPORTED);
+        let Some(l) = self.link.clone() else {
+            op_finished(&*send, op, false, "The charger is not connected.");
+            return;
         };
-        let (l, dir) = link;
-        let support = support_of(l.model.as_deref());
-        let (Some(user_id), Some(addr), true) = (
-            l.user_id.clone(),
-            prime_ble::parse_address(&l.mac),
-            support.allows_writes(),
-        ) else {
-            op_finished(&send, Op::Firmware, false, NOT_SUPPORTED);
+        if connect_refusal(l.model.as_deref()).is_some()
+            || !support_of(l.model.as_deref()).allows_writes()
+        {
+            refused(&send);
+            return;
+        }
+        let (Some(user_id), Some(addr)) = (l.user_id.clone(), prime_ble::parse_address(&l.mac))
+        else {
+            refused(&send);
             return;
         };
         self.stop_session().await;
         let (cancel, cancelled) = watch::channel(false);
         let own = self.own.clone();
+        let link = OpLink {
+            addr,
+            user_id,
+            cancelled,
+        };
         let task = tokio::spawn(async move {
-            let (ok, message) =
-                match flash(addr, &user_id, &dir, typed_serial.trim(), cancelled, &send).await {
-                    Ok(m) => (true, m),
-                    Err(m) => (false, m),
-                };
-            op_finished(&send, Op::Firmware, ok, &message);
+            let (ok, message) = match work(link, send.clone()).await {
+                Ok(m) => (true, m),
+                Err(m) => (false, m),
+            };
+            op_finished(&*send, op, ok, &message);
             let _ = own.send(Cmd::OpFinished { session });
         });
         self.op = Some(OpRunning { cancel, task });
@@ -1264,7 +1349,7 @@ async fn download(
 }
 
 fn op_progress(
-    send: &impl Fn(ChargerEvent),
+    send: &dyn Fn(ChargerEvent),
     op: Op,
     title: &str,
     fraction: Option<f64>,
@@ -1278,7 +1363,7 @@ fn op_progress(
     }));
 }
 
-fn op_finished(send: &impl Fn(ChargerEvent), op: Op, ok: bool, message: &str) {
+fn op_finished(send: &dyn Fn(ChargerEvent), op: Op, ok: bool, message: &str) {
     send(ChargerEvent::Op(OpEvent::Finished {
         op,
         ok,
@@ -1466,6 +1551,132 @@ async fn flash(
              charger kept its firmware."
         )),
     }
+}
+
+/// How long status is watched for the new picture after the upload, before
+/// and after selecting it.
+const PICTURE_CONFIRM_WITHIN: Duration = Duration::from_secs(8);
+
+/// The screen picture upload, on a session of its own with
+/// [`PICTURE_ALLOWLIST`]: the picture on screen read first, the upload
+/// (prime-ctl's driver), then status read back until `E1` shows the new
+/// picture, selecting it if needed. `Ok` only if `E1` shows it.
+async fn send_picture(
+    addr: prime_ble::Address,
+    user_id: &str,
+    jpeg: Vec<u8>,
+    cancelled: watch::Receiver<bool>,
+    send: &(impl Fn(ChargerEvent) + Send + Sync),
+) -> Result<String, String> {
+    let progress =
+        |title: &str, fraction, left| op_progress(send, Op::Picture, title, fraction, left);
+    let picture = Picture::new(jpeg).map_err(|e| format!("{e}. Nothing was sent."))?;
+    let (id, crc) = (screensaver::default_id(picture.crc()), picture.crc());
+    progress("Connecting to the charger", None, None);
+    let mut s = Session::establish(
+        addr,
+        user_id,
+        PICTURE_ALLOWLIST,
+        &ConnectOptions::default(),
+        |_| {},
+    )
+    .await
+    .map_err(|e| format!("{} Nothing was sent.", ble_message(&e)))?;
+    let r = async {
+        let snap = readback::read_snapshot(&mut s)
+            .await
+            .map_err(|e| ble_message(&e))?
+            .ok_or("The charger did not report its status. Nothing was sent.")?;
+        let identity =
+            prime_proto::models::identify_device(None, s.info().serial.as_deref(), s.advert_name());
+        if identity.names_other_than(firmware::MODEL) {
+            return Err(NOT_SUPPORTED.to_string());
+        }
+        let before = Current::from_tlvs(&snap.tlvs);
+        let old_module = s
+            .info()
+            .module_version
+            .as_deref()
+            .and_then(prime_update::screensaver::module_older_than_tested)
+            == Some(true);
+        let cfg = UploadConfig::a2687(s.att_mtu());
+        let planned = cfg.min_time(picture.chunks());
+        let mut u = Upload::new(picture, id, readback::now(), cfg)
+            .map_err(|e| format!("{e}. Nothing was sent."))?;
+        while s
+            .recv(Duration::ZERO)
+            .await
+            .map_err(|e| ble_message(&e))?
+            .is_some()
+        {}
+        progress("Sending the picture", Some(0.0), Some(planned));
+        let start = Instant::now();
+        let mut cancelled = cancelled.clone();
+        let cancel = async move {
+            let _ = cancelled.wait_for(|c| *c).await;
+        };
+        let outcome = drive::drive(&mut s, &mut u, cancel, |e, _| {
+            if let screensaver::Event::Acked { next, total } = e {
+                let left = update::time_left(start.elapsed(), *next, *total, planned);
+                progress(
+                    "Sending the picture",
+                    Some(f64::from(*next) / f64::from((*total).max(1))),
+                    Some(left),
+                );
+            }
+        })
+        .await
+        .map_err(|b| {
+            format!(
+                "The connection broke at chunk {} of {}. {}",
+                b.acked,
+                b.total,
+                update::PICTURE_AFTER_STOP
+            )
+        })?;
+        let p = u.progress();
+        match outcome {
+            screensaver::Outcome::Aborted => {
+                return Err(format!(
+                    "Cancelled at chunk {} of {}. {}",
+                    p.acked,
+                    p.total,
+                    update::PICTURE_AFTER_STOP
+                ))
+            }
+            screensaver::Outcome::Failed(
+                e @ (UploadError::Refused { .. } | UploadError::NoReply { .. }),
+            ) if p.acked == 0 => {
+                return Err(format!(
+                    "The upload failed: {e}. No picture data was stored; the charger is unchanged."
+                ))
+            }
+            screensaver::Outcome::Failed(e) => {
+                return Err(format!(
+                    "The upload failed: {e}. {}",
+                    update::PICTURE_AFTER_STOP
+                ))
+            }
+            screensaver::Outcome::Stored { .. } => {}
+        }
+        progress("Checking the charger's screen", None, None);
+        let after = readback::confirm_picture(&mut s, id, crc, PICTURE_CONFIRM_WITHIN, |_| {})
+            .await
+            .map_err(|e| {
+                format!(
+                    "The picture was sent, but status could not be read back: {}",
+                    ble_message(&e)
+                )
+            })?;
+        Ok((
+            prime_update::screensaver::verdict(id, &before, &after),
+            old_module,
+        ))
+    }
+    .await;
+    s.close().await;
+    let (verdict, old_module) = r?;
+    update::picture_result(&verdict, old_module)
 }
 
 async fn scan_nearby() -> Result<Vec<NearbyCharger>, String> {
@@ -2018,20 +2229,44 @@ mod tests {
         assert_eq!(ALLOWLIST.entries().count(), 15);
     }
 
-    /// The app sends no screensaver request: the upload stays in prime-ctl
-    /// until it has worked on a charger.
+    /// The normal, read-only and firmware lists refuse every screensaver
+    /// request: only an upload's own session can send one.
     #[test]
-    fn allowlist_refuses_screensaver() {
-        for op in prime_proto::screensaver::REQUESTS {
-            for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
-                assert!(
-                    ALLOWLIST
-                        .check(&Frame::request(f, op, vec![1], true))
-                        .is_err(),
-                    "{op:04x} fn {f:#04x}"
-                );
+    fn other_lists_refuse_screensaver() {
+        for list in [&ALLOWLIST, &READ_ONLY_ALLOWLIST, &FIRMWARE_ALLOWLIST] {
+            for op in screensaver::REQUESTS {
+                for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                    assert!(
+                        list.check(&Frame::request(f, op, vec![1], true)).is_err(),
+                        "{op:04x} fn {f:#04x}"
+                    );
+                }
             }
         }
+    }
+
+    /// The picture upload's list holds the handshake, the status read and
+    /// the three upload requests, and nothing else: not the unverified
+    /// on/off `02 22`, no firmware request, no setting write, no bind.
+    #[test]
+    fn picture_list_holds_only_the_upload() {
+        let l = &PICTURE_ALLOWLIST;
+        for op in screensaver::UPLOAD_REQUESTS {
+            assert!(allows(l, FUNCTION_TELEMETRY, op), "{op:04x}");
+            assert!(!allows(l, 0x01, op), "{op:04x} with the handshake function");
+            assert!(!allows(l, 0x11, op), "{op:04x} fn 0x11");
+        }
+        assert!(allows(l, FUNCTION_TELEMETRY, GET_ALL_INFO));
+        for op in [screensaver::SWITCH, BIND_SUCCESS, 0x0201]
+            .into_iter()
+            .chain(every_write().iter().map(Write::opcode))
+            .chain(ota::REQUESTS)
+        {
+            for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                assert!(!allows(l, f, op), "{op:04x} fn {f:#04x}");
+            }
+        }
+        assert_eq!(l.entries().count(), 7 + 4);
     }
 
     fn allows(list: &Allowlist, function: u8, op: u16) -> bool {

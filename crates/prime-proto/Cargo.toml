@@ -8,8 +8,9 @@ publish.workspace = true
 
 [features]
 # Picture conversion for the screensaver upload (`screensaver::image`):
-# decoding, resizing and JPEG encoding. Off by default so that the app does
-# not build an image codec it does not use; prime-ctl turns it on.
+# decoding, resizing and JPEG encoding. Off by default so that crates that
+# send no picture do not build an image codec; prime-ctl and the app turn
+# it on.
 image = ["dep:image"]
 
 [dependencies]

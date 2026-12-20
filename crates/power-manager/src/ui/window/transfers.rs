@@ -1,14 +1,17 @@
-//! The charger page's firmware group: check, download, the confirmation and
-//! the transfer's progress. **Experimental**: the update has not run on a
-//! real charger yet; every lock of `prime-ctl ota` holds here too (see
-//! [`crate::backend::FIRMWARE_ALLOWLIST`]).
+//! The charger page's firmware group (check, download, the confirmation and
+//! the transfer's progress) and screen picture group (choose, preview,
+//! upload). **Experimental**: neither has run on a real charger yet; every
+//! lock of `prime-ctl ota` and `prime-ctl screensaver upload` holds here
+//! too (see [`crate::backend::FIRMWARE_ALLOWLIST`] and
+//! [`crate::backend::PICTURE_ALLOWLIST`]).
 
 use super::Window;
 use crate::backend::Cmd;
 use crate::update::{self, FirmwareEvent, Offer, Op, OpEvent, Readiness};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::glib;
+use gtk::{gdk, gio, glib};
+use prime_proto::screensaver::picture::{self, Fit};
 
 /// What the firmware group shows.
 #[derive(Debug, Default)]
@@ -31,6 +34,36 @@ impl FirmwareUi {
 
     fn installable(&self) -> bool {
         self.offered().is_some() && matches!(&self.ready, Some(Ok(r)) if r.problems.is_empty())
+    }
+}
+
+/// What the screen picture group shows.
+#[derive(Debug, Default)]
+pub struct PictureUi {
+    /// The file chosen, by name, and its bytes.
+    name: Option<String>,
+    bytes: Option<glib::Bytes>,
+    /// Reading or converting it.
+    busy: bool,
+    /// Counts conversions, so that a stale one is dropped.
+    generation: u64,
+    /// The picture as it will be sent, or why it cannot be.
+    converted: Option<Result<Converted, String>>,
+    /// The last upload: whether it worked, and what happened.
+    pub(super) result: Option<(bool, String)>,
+}
+
+/// A chosen picture, converted for the charger.
+#[derive(Debug)]
+struct Converted {
+    jpeg: Vec<u8>,
+    /// The JPEG decoded again, as the charger will show it.
+    preview: gdk::Texture,
+}
+
+impl PictureUi {
+    fn ready(&self) -> Option<&Converted> {
+        self.converted.as_ref()?.as_ref().ok()
     }
 }
 
@@ -358,22 +391,52 @@ impl Window {
         imp.op.set(Some(op));
         imp.op_quarter.set(0);
         imp.op_title.replace(String::new());
-        imp.fw.borrow_mut().result = None;
+        let reason = match op {
+            Op::Firmware => {
+                imp.fw.borrow_mut().result = None;
+                "Updating the charger's firmware"
+            }
+            Op::Picture => {
+                imp.pic.borrow_mut().result = None;
+                "Uploading a picture to the charger"
+            }
+        };
         self.hide_load_test();
         imp.charger_page.set_can_pop(false);
         if let Some(app) = self.application() {
             let cookie = app.inhibit(
                 Some(self),
                 gtk::ApplicationInhibitFlags::SUSPEND | gtk::ApplicationInhibitFlags::LOGOUT,
-                Some("Updating the charger's firmware"),
+                Some(reason),
             );
             imp.inhibit.set(Some(cookie));
         }
-        imp.firmware_cancel_button.set_sensitive(true);
+        self.op_widgets(op).cancel.set_sensitive(true);
         self.show_op_progress("Starting", Some(0.0), None);
         let session = self.next_session();
         self.update_charger_page();
         session
+    }
+
+    /// The progress row's parts for `op`.
+    fn op_widgets(&self, op: Op) -> OpWidgets {
+        let imp = self.imp();
+        match op {
+            Op::Firmware => OpWidgets {
+                title: imp.firmware_progress_title.get(),
+                detail: imp.firmware_progress_detail.get(),
+                cancel: imp.firmware_cancel_button.get(),
+                bar: imp.firmware_bar.get(),
+                what: "update",
+            },
+            Op::Picture => OpWidgets {
+                title: imp.picture_progress_title.get(),
+                detail: imp.picture_progress_detail.get(),
+                cancel: imp.picture_cancel_button.get(),
+                bar: imp.picture_bar.get(),
+                what: "picture",
+            },
+        }
     }
 
     fn show_op_progress(
@@ -383,38 +446,40 @@ impl Window {
         left: Option<std::time::Duration>,
     ) {
         let imp = self.imp();
+        let Some(op) = imp.op.get() else { return };
+        let w = self.op_widgets(op);
         if *imp.op_title.borrow() != title {
             imp.op_title.replace(title.to_string());
             if title != "Starting" {
                 super::super::announce(self, title, gtk::AccessibleAnnouncementPriority::Medium);
             }
         }
-        if !imp.firmware_cancel_button.is_sensitive() {
+        if !w.cancel.is_sensitive() {
             // Cancelling: keep saying so until it ends.
             return;
         }
-        imp.firmware_progress_title.set_label(title);
+        w.title.set_label(title);
         let detail = match (fraction, left) {
             (Some(f), Some(l)) => format!("{}% · {}", (f * 100.0).round(), update::left_text(l)),
             (Some(f), None) => format!("{}%", (f * 100.0).round()),
             (None, Some(l)) => update::left_text(l),
             (None, None) => "Keep the charger plugged in and this window open".into(),
         };
-        imp.firmware_progress_detail.set_label(&detail);
+        w.detail.set_label(&detail);
         match fraction {
             Some(f) => {
-                imp.firmware_bar.set_fraction(f);
+                w.bar.set_fraction(f);
                 let q = update::quarter(f);
                 if q > imp.op_quarter.get() && q < 4 {
                     imp.op_quarter.set(q);
                     super::super::announce(
                         self,
-                        &format!("{}% of the update sent", u32::from(q) * 25),
+                        &format!("{}% of the {} sent", u32::from(q) * 25, w.what),
                         gtk::AccessibleAnnouncementPriority::Low,
                     );
                 }
             }
-            None => imp.firmware_bar.pulse(),
+            None => w.bar.pulse(),
         }
     }
 
@@ -427,19 +492,22 @@ impl Window {
                 left,
                 ..
             } => self.show_op_progress(&title, fraction, left),
-            OpEvent::Finished { ok, message, .. } => {
+            OpEvent::Finished { op, ok, message } => {
                 imp.op.set(None);
                 imp.charger_page.set_can_pop(true);
                 if let (Some(app), Some(cookie)) = (self.application(), imp.inhibit.take()) {
                     app.uninhibit(cookie);
                 }
-                {
-                    let mut fw = imp.fw.borrow_mut();
-                    if ok {
-                        // The offer is installed; a new check starts afresh.
-                        *fw = FirmwareUi::default();
+                match op {
+                    Op::Firmware => {
+                        let mut fw = imp.fw.borrow_mut();
+                        if ok {
+                            // The offer is installed; a new check starts afresh.
+                            *fw = FirmwareUi::default();
+                        }
+                        fw.result = Some((ok, message.clone()));
                     }
-                    fw.result = Some((ok, message.clone()));
+                    Op::Picture => imp.pic.borrow_mut().result = Some((ok, message.clone())),
                 }
                 self.toast(&glib::markup_escape_text(&message));
                 super::super::announce(self, &message, gtk::AccessibleAnnouncementPriority::High);
@@ -488,10 +556,305 @@ impl Window {
     /// Closing the window would stop the operation part way: refuse, and
     /// say why.
     pub(super) fn refuse_close_during_op(&self) -> bool {
-        if self.imp().op.get().is_none() {
-            return false;
-        }
-        self.toast("Wait until the firmware update is finished, or cancel it first.");
+        let what = match self.imp().op.get() {
+            None => return false,
+            Some(Op::Firmware) => "firmware update",
+            Some(Op::Picture) => "picture upload",
+        };
+        self.toast(&format!(
+            "Wait until the {what} is finished, or cancel it first."
+        ));
         true
     }
+}
+
+/// The Fit row's choices, in its order.
+const FITS: [Fit; 2] = [Fit::Crop, Fit::Letterbox];
+
+impl Window {
+    pub(super) fn setup_picture(&self) {
+        let imp = self.imp();
+        let w = self.downgrade();
+        imp.picture_choose_button.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.choose_picture();
+            }
+        });
+        let w = self.downgrade();
+        imp.picture_fit_row.connect_selected_notify(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.convert_picture();
+            }
+        });
+        let w = self.downgrade();
+        imp.picture_upload_button.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.upload_picture();
+            }
+        });
+        let w = self.downgrade();
+        imp.picture_cancel_button.connect_clicked(move |b| {
+            if let Some(w) = w.upgrade() {
+                b.set_sensitive(false);
+                w.imp().picture_progress_title.set_label("Cancelling…");
+                w.send(Cmd::CancelTransfer);
+            }
+        });
+        self.update_picture();
+    }
+
+    fn fit(&self) -> Fit {
+        FITS.get(self.imp().picture_fit_row.selected() as usize)
+            .copied()
+            .unwrap_or(Fit::Crop)
+    }
+
+    /// Ask for a picture file (through the file chooser portal in the
+    /// sandbox), then read and convert it.
+    fn choose_picture(&self) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Pictures"));
+        for mime in [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/bmp",
+            "image/webp",
+        ] {
+            filter.add_mime_type(mime);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder()
+            .title("Choose a Screen Picture")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        let w = self.downgrade();
+        glib::spawn_future_local(async move {
+            let Some(win) = w.upgrade() else { return };
+            // Dismissing the chooser is not an error.
+            let Ok(file) = dialog.open_future(Some(&win)).await else {
+                return;
+            };
+            win.load_picture(file).await;
+        });
+    }
+
+    async fn load_picture(&self, file: gio::File) {
+        let mut name = file
+            .basename()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Picture".into());
+        {
+            let mut pic = self.imp().pic.borrow_mut();
+            pic.busy = true;
+            pic.result = None;
+        }
+        self.update_picture();
+        let info = file
+            .query_info_future(
+                "standard::size,standard::display-name",
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .await;
+        let r = match info {
+            Ok(info) if info.size() > update::MAX_PICTURE_FILE as i64 => Err(format!(
+                "The file is larger than {} MB.",
+                update::MAX_PICTURE_FILE >> 20
+            )),
+            Ok(info) => {
+                name = info.display_name().to_string();
+                Ok(())
+            }
+            Err(e) => Err(format!("Could not read the file: {e}")),
+        };
+        let r = match r {
+            Ok(()) => match file.load_bytes_future().await {
+                Ok((bytes, _)) if bytes.len() > update::MAX_PICTURE_FILE => Err(format!(
+                    "The file is larger than {} MB.",
+                    update::MAX_PICTURE_FILE >> 20
+                )),
+                Ok((bytes, _)) => Ok(bytes),
+                Err(e) => Err(format!("Could not read the file: {e}")),
+            },
+            Err(e) => Err(e),
+        };
+        match r {
+            Ok(bytes) => self.set_picture(name, bytes),
+            Err(e) => {
+                {
+                    let mut pic = self.imp().pic.borrow_mut();
+                    pic.name = Some(name);
+                    pic.bytes = None;
+                    pic.busy = false;
+                    pic.converted = Some(Err(e.clone()));
+                }
+                super::super::announce(self, &e, gtk::AccessibleAnnouncementPriority::Medium);
+                self.update_picture();
+            }
+        }
+    }
+
+    fn set_picture(&self, name: String, bytes: glib::Bytes) {
+        {
+            let mut pic = self.imp().pic.borrow_mut();
+            pic.name = Some(name);
+            pic.bytes = Some(bytes);
+            pic.result = None;
+        }
+        self.convert_picture();
+    }
+
+    /// Convert the chosen picture with the chosen fit, off the main thread:
+    /// the JPEG that will be sent, and the preview decoded from it.
+    fn convert_picture(&self) {
+        let imp = self.imp();
+        let fit = self.fit();
+        let (bytes, generation) = {
+            let mut pic = imp.pic.borrow_mut();
+            let Some(bytes) = pic.bytes.clone() else {
+                return;
+            };
+            pic.generation += 1;
+            pic.busy = true;
+            (bytes, pic.generation)
+        };
+        self.update_picture();
+        let w = self.downgrade();
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                let c = picture::convert(&bytes, fit)?;
+                let png = picture::preview_png(&c.picture)?;
+                Ok::<_, String>((c.picture.jpeg().to_vec(), png))
+            })
+            .await
+            .unwrap_or_else(|_| Err("The conversion stopped unexpectedly.".into()));
+            let Some(w) = w.upgrade() else { return };
+            let r = r.and_then(|(jpeg, png)| {
+                let preview = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png))
+                    .map_err(|e| format!("Could not show the preview: {e}"))?;
+                Ok(Converted { jpeg, preview })
+            });
+            let r = r.map_err(|e| format!("This picture cannot be used: {e}"));
+            let spoken = {
+                let mut pic = w.imp().pic.borrow_mut();
+                if pic.generation != generation {
+                    return;
+                }
+                pic.busy = false;
+                let spoken = match &r {
+                    Ok(c) => format!(
+                        "Preview ready: {} to send",
+                        update::size_text(c.jpeg.len() as u64)
+                    ),
+                    Err(e) => e.clone(),
+                };
+                pic.converted = Some(r);
+                spoken
+            };
+            super::super::announce(&w, &spoken, gtk::AccessibleAnnouncementPriority::Medium);
+            w.update_picture();
+        });
+    }
+
+    fn upload_picture(&self) {
+        let imp = self.imp();
+        if imp.op.get().is_some() {
+            return;
+        }
+        let Some(jpeg) = imp.pic.borrow().ready().map(|c| c.jpeg.clone()) else {
+            return;
+        };
+        let session = self.start_op(Op::Picture);
+        self.send(Cmd::UploadPicture { session, jpeg });
+    }
+
+    /// Refresh the screen picture group from the state.
+    pub(super) fn update_picture(&self) {
+        let imp = self.imp();
+        let pic = imp.pic.borrow();
+        let op = imp.op.get();
+        let live = imp.conn.borrow().as_ref().is_some_and(|c| c.is_live());
+
+        let mut description = update::PICTURE_NOTE.to_string();
+        if op == Some(Op::Picture) {
+            description = format!("{description} {}", update::PICTURE_CANCEL_EXPLAINED);
+        }
+        imp.picture_group.set_description(Some(&description));
+
+        imp.picture_file_row
+            .set_subtitle(pic.name.as_deref().unwrap_or("None chosen"));
+        imp.picture_choose_button
+            .set_sensitive(op.is_none() && !pic.busy);
+        imp.picture_fit_row
+            .set_sensitive(op.is_none() && pic.bytes.is_some());
+
+        let ready = pic.ready();
+        imp.picture_preview_row.set_visible(ready.is_some());
+        if let Some(c) = ready {
+            imp.picture_preview.set_paintable(Some(&c.preview));
+            imp.picture_preview_caption.set_label(&format!(
+                "As the charger will show it · {} JPEG",
+                update::size_text(c.jpeg.len() as u64)
+            ));
+        }
+
+        let (title, subtitle) = match (&pic.result, &pic.converted) {
+            (Some((true, m)), _) => ("Picture Uploaded", m.clone()),
+            (Some((false, m)), _) => ("Picture Not Uploaded", m.clone()),
+            _ if pic.busy => ("Charger Screen", "Preparing the picture…".into()),
+            (None, Some(Err(e))) => ("Charger Screen", e.clone()),
+            (None, Some(Ok(_))) if !live => (
+                "Charger Screen",
+                "Connect to the charger to upload the picture.".into(),
+            ),
+            (None, Some(Ok(_))) => (
+                "Charger Screen",
+                "Ready to upload. It replaces the oldest of the charger's four pictures.".into(),
+            ),
+            (None, None) => ("Charger Screen", "Choose a picture first.".into()),
+        };
+        imp.picture_upload_row.set_title(title);
+        imp.picture_upload_row.set_subtitle(&subtitle);
+        imp.picture_upload_button
+            .set_sensitive(live && op.is_none() && !pic.busy && ready.is_some());
+        imp.picture_progress_row
+            .set_visible(op == Some(Op::Picture));
+    }
+
+    /// For screenshots: choose the demo's sample picture once the charger
+    /// is live. True once its preview is shown.
+    pub(in crate::ui) fn screenshot_picture_step(&self) -> bool {
+        if !self.open_demo_charger() {
+            return false;
+        }
+        let imp = self.imp();
+        if !imp.conn.borrow().as_ref().is_some_and(|c| c.is_live()) {
+            return false;
+        }
+        let (chosen, ready) = {
+            let pic = imp.pic.borrow();
+            (pic.bytes.is_some(), pic.ready().is_some())
+        };
+        if !chosen {
+            self.set_picture(
+                "Sunset.bmp".into(),
+                glib::Bytes::from_owned(crate::demo::sample_picture()),
+            );
+        }
+        ready
+    }
+}
+
+/// A progress row's parts.
+struct OpWidgets {
+    title: gtk::Label,
+    detail: gtk::Label,
+    cancel: gtk::Button,
+    bar: gtk::ProgressBar,
+    /// "update" or "picture", for "25% of the … sent".
+    what: &'static str,
 }

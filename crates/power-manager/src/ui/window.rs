@@ -266,11 +266,41 @@ mod imp {
         pub firmware_cancel_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub firmware_bar: TemplateChild<gtk::ProgressBar>,
+        #[template_child]
+        pub picture_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub picture_file_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub picture_choose_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub picture_fit_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub picture_preview_row: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub picture_preview: TemplateChild<gtk::Picture>,
+        #[template_child]
+        pub picture_preview_caption: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub picture_upload_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub picture_upload_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub picture_progress_row: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub picture_progress_title: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub picture_progress_detail: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub picture_cancel_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub picture_bar: TemplateChild<gtk::ProgressBar>,
 
         /// The open charger's serial number, once known.
         pub serial: RefCell<Option<String>>,
         /// Checking for, downloading and installing firmware.
         pub fw: RefCell<transfers::FirmwareUi>,
+        /// The screen picture chosen, its conversion and the last upload.
+        pub pic: RefCell<transfers::PictureUi>,
         /// The firmware update or picture upload under way, if any.
         pub op: Cell<Option<Op>>,
         /// Its stage and the quarter last announced.
@@ -489,6 +519,7 @@ impl Window {
         self.setup_load_test();
         self.setup_background();
         self.setup_firmware();
+        self.setup_picture();
 
         let (tx, rx) = match crate::demo::scenario() {
             Some(s) => crate::demo::spawn(s),
@@ -558,6 +589,7 @@ impl Window {
             "travel" => imp.travel_group.get().upcast(),
             "history" => imp.history_group.get().upcast(),
             "firmware" => imp.firmware_group.get().upcast(),
+            "picture" => imp.picture_group.get().upcast(),
             _ => return None,
         })
     }
@@ -1486,6 +1518,7 @@ impl Window {
             .set_subtitle(e.serial.as_deref().unwrap_or("—"));
         imp.serial.replace(e.serial.clone());
         imp.fw.replace(Default::default());
+        imp.pic.borrow_mut().result = None;
         imp.identity.set(Some(e.identity()));
         imp.this_computer.set(None);
         imp.placement.set(Placement::Unknown);
@@ -1707,6 +1740,7 @@ impl Window {
             live && imp.placement.get() != Placement::Checking,
         );
         self.update_firmware();
+        self.update_picture();
         let st = imp.status.borrow().clone().unwrap_or_default();
         imp.brightness_row
             .set_sensitive(live && st.brightness.is_some());
