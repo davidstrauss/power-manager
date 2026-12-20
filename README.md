@@ -35,7 +35,7 @@ The app never sends anything to a model that has not been tested. Other Anker de
 
 | Travel mode | Airplane networks |
 |:---:|:---:|
-| ![Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row](docs/screenshots/travel-mode.png) | ![The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch](docs/screenshots/airplane-networks.png) |
+| ![Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row](docs/screenshots/travel-mode.png) | ![The Airplane Networks editor: how automatic and offer-only networks work; the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch](docs/screenshots/airplane-networks.png) |
 
 | Chargers | Finding this computer's port |
 |:---:|:---:|
