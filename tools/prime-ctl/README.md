@@ -120,9 +120,11 @@ value, reads it back, and puts the original back:
 3. automatic rotation;
 4. each port that is idle;
 5. the charging mode (restored about 3 s later);
-6. an experimental custom profile, first with mode value 2, then 4. The busiest port gets
-   at least 100 W, so nothing charging is slowed. The mode is restored right after each
-   attempt. Leave this step out with `--no-power-cap`.
+6. a custom profile, with mode value 2 (and 4 only if 2 does not apply). The busiest port
+   gets at least 100 W, so nothing charging is slowed. The mode is restored right after
+   each attempt. Your own stored custom profile (status `AB`) is saved first; afterwards
+   it is written back and the mode restored again, so `AB` ends as it was. Leave this
+   step out with `--no-power-cap`.
 
 It is safe with a laptop charging from the charger:
 
@@ -130,8 +132,9 @@ It is safe with a laptop charging from the charger:
 - a mode change may make devices renegotiate for a moment.
 
 It stops at the first refusal or unexpected read-back and restores, newest first, whatever
-it changed. At the end it prints a table (`STEP WRITE ACK TLV BEFORE AFTER RESULT`) and a
-`SELFTEST:` line. Paste everything from `status before:` down.
+it changed. At the end it prints a table (`STEP WRITE ACK TLV BEFORE AFTER RESULT`), a
+`RESULT:` line saying whether `AB` was restored, and a `SELFTEST:` line. Paste everything
+from `status before:` down.
 
 ## Guest mode (experimental)
 

@@ -8,7 +8,10 @@
 //! * the charging mode is restored as soon as its read-back is in, a few
 //!   seconds after the change;
 //! * the first refusal or unexpected read-back stops the run; everything
-//!   changed so far is then restored (newest first).
+//!   changed so far is then restored (newest first);
+//! * the power-cap step saves the stored custom profile (`AB`) first and
+//!   writes it back afterwards, so the user's own profile survives; the run
+//!   reports whether `AB` ended as it was.
 
 use crate::{now, read_snapshot, send_write, Fail, Snapshot};
 use prime_ble::{Incoming, Session};
@@ -59,13 +62,110 @@ impl Outcome {
 }
 
 /// Judge a write from its acknowledgement status (`None`: no ack; `Some(0)`
-/// success) and its read-back.
-pub fn judge(ack: Option<u8>, reflected: Reflected) -> Outcome {
+/// success) and its read-back. The A2687 acknowledges the custom-profile
+/// write with 0x04 even when it applies it, so for that write the read-back
+/// alone decides.
+pub fn judge(w: &Write, ack: Option<u8>, reflected: Reflected) -> Outcome {
+    let ack = ack.filter(|_| !matches!(w, Write::CustomPower(_)));
     match (ack, reflected) {
         (Some(code), _) if code != 0 => Outcome::Refused,
         (_, Reflected::Yes) => Outcome::Ok,
         (_, Reflected::No) => Outcome::NotApplied,
         (_, Reflected::Unknown) => Outcome::Unknown,
+    }
+}
+
+/// How the stored custom profile (`AB`) came out of the power-cap step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AbRestore {
+    /// The probe never touched it.
+    Unchanged,
+    /// Back as it was, every byte but the active flag.
+    Restored,
+    /// The limits are back, but other bytes (the masks) differ.
+    LimitsOnly { before: Vec<u8>, after: Vec<u8> },
+    /// Still different from before.
+    Different {
+        before: Vec<u8>,
+        after: Option<Vec<u8>>,
+    },
+    /// `AB` was not in the status before the probe, so it could not be saved.
+    NotSaved,
+}
+
+impl AbRestore {
+    /// Compare `AB` from before the probe with `AB` now; `written_back` says
+    /// whether the saved profile was written back.
+    pub fn judge(before: Option<&[u8]>, after: Option<&[u8]>, written_back: bool) -> AbRestore {
+        let Some(before) = before else {
+            return AbRestore::NotSaved;
+        };
+        let parse = CustomProfileGuess::parse;
+        let different = || AbRestore::Different {
+            before: before.to_vec(),
+            after: after.map(<[u8]>::to_vec),
+        };
+        match (parse(before), after.and_then(parse)) {
+            (Some(b), Some(a)) if b.same_profile(&a) => {
+                if written_back {
+                    AbRestore::Restored
+                } else {
+                    AbRestore::Unchanged
+                }
+            }
+            (Some(b), Some(a)) if b.same_limits(&a) => AbRestore::LimitsOnly {
+                before: before.to_vec(),
+                after: after.unwrap_or_default().to_vec(),
+            },
+            _ if after == Some(before) => AbRestore::Unchanged,
+            _ => different(),
+        }
+    }
+
+    pub fn ok(&self) -> bool {
+        matches!(
+            self,
+            AbRestore::Unchanged | AbRestore::Restored | AbRestore::LimitsOnly { .. }
+        )
+    }
+
+    /// The `RESULT:` line for the run's summary.
+    pub fn result_line(&self, before: Option<&[u8]>) -> String {
+        let text = |v: &[u8]| {
+            let w = CustomProfileGuess::parse(v)
+                .map(|g| format!(" ({})", g.watts_text()))
+                .unwrap_or_default();
+            format!("{}{w}", hexs(v))
+        };
+        match self {
+            AbRestore::Unchanged => format!(
+                "RESULT: the stored custom profile AB is unchanged: {}.",
+                before.map(text).unwrap_or_else(|| "absent".into())
+            ),
+            AbRestore::Restored => format!(
+                "RESULT: the stored custom profile AB was restored: {}.",
+                before.map(text).unwrap_or_default()
+            ),
+            AbRestore::LimitsOnly { before, after } => format!(
+                "RESULT: the stored custom profile AB has its limits back, but other bytes \
+                 differ: {} (was {}).",
+                text(after),
+                text(before)
+            ),
+            AbRestore::Different { before, after } => format!(
+                "RESULT: AB RESTORE FAILED: the stored custom profile is {} (was {}).",
+                after
+                    .as_deref()
+                    .map(text)
+                    .unwrap_or_else(|| "absent".into()),
+                text(before)
+            ),
+            AbRestore::NotSaved => {
+                "RESULT: AB was missing from the status before the power-cap step, so the \
+                 stored custom profile could not be saved or checked."
+                    .into()
+            }
+        }
     }
 }
 
@@ -275,6 +375,10 @@ struct Run<'a> {
     rows: Vec<Row>,
     /// Restores still owed, one group per step, newest last.
     undo: Vec<Vec<Write>>,
+    /// `AB` as saved before the power-cap step (`None`: no such step).
+    ab_saved: Option<Option<Vec<u8>>>,
+    /// A custom-profile write was sent, so `AB` may have changed.
+    ab_touched: bool,
 }
 
 impl Run<'_> {
@@ -282,11 +386,12 @@ impl Run<'_> {
     async fn write(&mut self, step: &str, w: Write) -> Result<Outcome, Fail> {
         let before = w.observed(&self.snap.status);
         println!("- {step}: writing {} ...", w.value_text());
+        self.ab_touched |= matches!(w, Write::CustomPower(_));
         let ack: Option<Incoming> = send_write(self.s, &w).await?;
         let ack_code = ack.as_ref().and_then(|a| a.status).map(|s| s.to_wire());
         tokio::time::sleep(SETTLE).await;
         let snap = read_snapshot(self.s).await?;
-        let outcome = judge(ack_code, w.reflected(&snap.status));
+        let outcome = judge(&w, ack_code, w.reflected(&snap.status));
         for c in changed_tlvs(&self.snap.tlvs, &snap.tlvs) {
             println!("    changed: {c}");
         }
@@ -354,18 +459,39 @@ impl Run<'_> {
         Ok(all_ok)
     }
 
-    /// The custom-profile probe: each candidate mode value in turn, always
-    /// restoring the charging mode right after. A refusal of one candidate
-    /// is a finding, not a stop.
+    /// The custom-profile probe. The stored custom profile (`AB`) is saved
+    /// first. Each candidate mode value is tried in turn, with the charging
+    /// mode restored right after; a refusal of one candidate is a finding,
+    /// not a stop. If `AB` changed, the saved profile is then written back
+    /// (custom mode with the user's own limits, for a moment) and the
+    /// original charging mode restored once more, so `AB` ends as it was.
     async fn power_probe(&mut self, original: ChargingMode) -> Result<Result<(), Stop>, Fail> {
         let caps = probe_caps(&self.snap.status);
-        let profile_before = self.snap.status.custom_profile.clone();
-        let mut accepted = None;
-        for mode in [2u8, 4] {
+        let saved = self.snap.status.custom_profile.clone();
+        self.ab_saved = Some(saved.clone());
+        let write_back = saved
+            .as_deref()
+            .and_then(CustomProfileGuess::parse)
+            .map(|g| CustomPower::from_stored(&g));
+        match &saved {
+            Some(ab) => println!(
+                "- power-cap: saved the stored custom profile AB {}",
+                hexs(ab)
+            ),
+            None => println!("- power-cap: AB is missing from status, so it cannot be saved"),
+        }
+        // If the run stops midway, clean-up puts the profile back, then the mode.
+        let mut undo = Vec::new();
+        if let Some(Ok(c)) = write_back {
+            undo.push(Write::CustomPower(c));
+        }
+        undo.push(Write::ChargingMode(original));
+
+        for mode in [CustomPower::MODE, 4] {
             let Ok(c) = CustomPower::new(mode, caps) else {
                 return Ok(Err(Stop("power-cap: bad probe caps".into())));
             };
-            self.undo.push(vec![Write::ChargingMode(original)]);
+            self.undo.push(undo.clone());
             let o = self
                 .write(&format!("power-cap mode {mode}"), Write::CustomPower(c))
                 .await?;
@@ -378,59 +504,76 @@ impl Run<'_> {
             }
             self.undo.pop();
             if o == Outcome::Ok {
-                accepted = Some(mode);
                 break;
             }
         }
-        // Put the stored profile back if the probe changed it.
-        let profile_now = self.snap.status.custom_profile.clone();
-        if let (Some(mode), Some(before)) = (accepted, profile_before) {
-            if profile_now.as_ref() != Some(&before) {
-                match CustomProfileGuess::parse(&before) {
-                    Some(g) if profile_restore_is_safe(&self.snap.status, &g) => {
-                        let w = Write::CustomPower(CustomPower {
-                            mode,
-                            profile: g.profile,
-                            auto_exit: g.auto_exit != 0,
-                            watts: g.watts,
-                            masks: g.masks,
-                        });
-                        self.undo.push(vec![Write::ChargingMode(original)]);
-                        self.write("power-cap profile restore", w).await?;
-                        let r = self
-                            .write("power-cap restore", Write::ChargingMode(original))
-                            .await?;
-                        if r != Outcome::Ok {
-                            return Ok(Err(Stop(format!("power-cap restore: {}", r.label()))));
-                        }
-                        self.undo.pop();
-                        if self.snap.status.custom_profile.as_ref() != Some(&before) {
-                            println!(
-                                "NOTE: the stored custom profile AB is now {} (was {}).",
-                                profile_now_text(&self.snap.status),
-                                hexs(&before)
-                            );
-                        }
-                    }
-                    _ => println!(
-                        "NOTE: the stored custom profile AB changed from {} to {}; it was not \
-                         written back because that profile would limit the port in use. It \
-                         only applies in custom mode, which is off again.",
-                        hexs(&before),
-                        profile_now_text(&self.snap.status)
-                    ),
+
+        if !ab_changed(saved.as_deref(), self.snap.status.custom_profile.as_deref()) {
+            return Ok(Ok(()));
+        }
+        match write_back {
+            Some(Ok(c)) => {
+                let g = CustomProfileGuess::parse(saved.as_deref().unwrap_or_default());
+                if g.is_some_and(|g| !profile_restore_is_safe(&self.snap.status, &g)) {
+                    println!(
+                        "NOTE: writing the stored profile back holds the port in use to its \
+                         own limit for a few seconds, until the charging mode is restored."
+                    );
                 }
+                self.undo.push(undo);
+                let p = self
+                    .write("power-cap AB restore", Write::CustomPower(c))
+                    .await?;
+                if p != Outcome::Ok {
+                    println!("NOTE: the profile write-back read back {}.", p.label());
+                }
+                let r = self
+                    .write("power-cap restore", Write::ChargingMode(original))
+                    .await?;
+                if r != Outcome::Ok {
+                    return Ok(Err(Stop(format!("power-cap restore: {}", r.label()))));
+                }
+                self.undo.pop();
             }
+            Some(Err(e)) => println!("NOTE: the saved AB cannot be written back: {e}."),
+            None => {}
         }
         Ok(Ok(()))
     }
 }
 
-fn profile_now_text(st: &Status) -> String {
-    st.custom_profile
-        .as_deref()
-        .map(hexs)
-        .unwrap_or_else(|| "absent".into())
+/// The table row comparing `AB` before the power-cap step with `AB` now.
+pub fn ab_row(saved: Option<&[u8]>, now: Option<&[u8]>, r: &AbRestore) -> Row {
+    let watts = |v: Option<&[u8]>| match v {
+        None => "-".to_string(),
+        Some(v) => CustomProfileGuess::parse(v)
+            .map(|g| g.watts_text())
+            .unwrap_or_else(|| hexs(v)),
+    };
+    Row {
+        step: "power-cap AB check".into(),
+        write: "-".into(),
+        ack: "-".into(),
+        tlv: "AB".into(),
+        before: watts(saved),
+        after: watts(now),
+        result: match r {
+            AbRestore::Unchanged => "unchanged",
+            AbRestore::Restored => "restored",
+            AbRestore::LimitsOnly { .. } => "limits restored",
+            AbRestore::Different { .. } => "NOT RESTORED",
+            AbRestore::NotSaved => "NOT SAVED",
+        },
+    }
+}
+
+/// Whether `AB` differs from the saved value in anything but the active flag.
+pub fn ab_changed(saved: Option<&[u8]>, now: Option<&[u8]>) -> bool {
+    let parse = CustomProfileGuess::parse;
+    match (saved.and_then(parse), now.and_then(parse)) {
+        (Some(a), Some(b)) => !a.same_profile(&b),
+        _ => saved != now,
+    }
 }
 
 /// Format the table.
@@ -482,6 +625,8 @@ pub async fn run(s: &mut Session, power_probe: bool) -> Result<bool, Fail> {
         snap,
         rows: Vec::new(),
         undo: Vec::new(),
+        ab_saved: None,
+        ab_touched: false,
     };
     let stopped = steps(&mut run, &p).await?;
     let restored = match &stopped {
@@ -491,19 +636,46 @@ pub async fn run(s: &mut Session, power_probe: bool) -> Result<bool, Fail> {
         }
         Ok(()) => true,
     };
+    let ab = run.ab_saved.clone().map(|saved| {
+        let now = run.snap.status.custom_profile.clone();
+        let r = AbRestore::judge(saved.as_deref(), now.as_deref(), run.ab_touched);
+        run.rows.push(ab_row(saved.as_deref(), now.as_deref(), &r));
+        (saved, r)
+    });
     println!();
     println!("SELFTEST TABLE (time {}):", now());
     print!("{}", table(&run.rows));
     for sk in &p.skipped {
         println!("skipped: {sk}");
     }
+    let ab_ok = match &ab {
+        Some((saved, r)) => {
+            println!("{}", r.result_line(saved.as_deref()));
+            r.ok()
+        }
+        None => true,
+    };
     match (&stopped, restored) {
+        (Ok(()), _) if !ab_ok => {
+            println!(
+                "SELFTEST: every setting write applied and was restored, but the stored custom \
+                 profile AB was not (see the RESULT line above)."
+            );
+            Ok(false)
+        }
         (Ok(()), _) => {
             println!(
                 "SELFTEST: every write applied and was restored ({} writes).",
-                run.rows.len()
+                run.rows.len() - usize::from(ab.is_some())
             );
             Ok(true)
+        }
+        (Err(Stop(why)), true) if !ab_ok => {
+            println!(
+                "SELFTEST: stopped at {why}; the settings were restored, but the stored custom \
+                 profile AB was not (see the RESULT line above)."
+            );
+            Ok(false)
         }
         (Err(Stop(why)), true) => {
             println!("SELFTEST: stopped at {why}; everything changed was restored.");
@@ -657,11 +829,88 @@ mod tests {
 
     #[test]
     fn judging() {
-        assert_eq!(judge(Some(0), Reflected::Yes), Outcome::Ok);
-        assert_eq!(judge(None, Reflected::Yes), Outcome::Ok);
-        assert_eq!(judge(Some(4), Reflected::Yes), Outcome::Refused);
-        assert_eq!(judge(Some(0), Reflected::No), Outcome::NotApplied);
-        assert_eq!(judge(None, Reflected::Unknown), Outcome::Unknown);
+        let w = Write::ScreenOff(ScreenOffTime::Min5);
+        assert_eq!(judge(&w, Some(0), Reflected::Yes), Outcome::Ok);
+        assert_eq!(judge(&w, None, Reflected::Yes), Outcome::Ok);
+        assert_eq!(judge(&w, Some(4), Reflected::Yes), Outcome::Refused);
+        assert_eq!(judge(&w, Some(0), Reflected::No), Outcome::NotApplied);
+        assert_eq!(judge(&w, None, Reflected::Unknown), Outcome::Unknown);
+        // The custom profile is acked 0x04 even when applied: read-back decides.
+        let c = Write::CustomPower(CustomPower::new(2, [100, 30, 30]).unwrap());
+        assert_eq!(judge(&c, Some(4), Reflected::Yes), Outcome::Ok);
+        assert_eq!(judge(&c, Some(4), Reflected::No), Outcome::NotApplied);
+        assert_eq!(judge(&c, Some(0), Reflected::No), Outcome::NotApplied);
+    }
+
+    fn h(s: &str) -> Vec<u8> {
+        hex::decode(s.replace(' ', "")).unwrap()
+    }
+
+    #[test]
+    fn ab_restore_is_judged_on_everything_but_the_active_flag() {
+        // The user's profile, then as the charger left it after the probe.
+        let saved = h("04 00 00 0f 2d 00 02 3b 00");
+        let probed = h("04 00 00 64 1e 1e 3b 3b 3b");
+        let back = h("04 00 00 0f 2d 00 02 3b 00");
+        let active = h("04 01 00 0f 2d 00 02 3b 00");
+        let masks = h("04 00 00 0f 2d 00 3b 3b 00");
+
+        assert!(ab_changed(Some(&saved), Some(&probed)));
+        assert!(!ab_changed(Some(&saved), Some(&active)));
+        assert!(ab_changed(Some(&saved), None));
+        assert!(!ab_changed(None, None));
+
+        let r = AbRestore::judge(Some(&saved), Some(&back), true);
+        assert_eq!(r, AbRestore::Restored);
+        assert!(r.ok());
+        let line = r.result_line(Some(&saved));
+        assert_eq!(
+            line,
+            "RESULT: the stored custom profile AB was restored: 0400000f2d00023b00 (15/45/0 W)."
+        );
+        assert_eq!(
+            AbRestore::judge(Some(&saved), Some(&active), false),
+            AbRestore::Unchanged
+        );
+        let r = AbRestore::judge(Some(&saved), Some(&masks), true);
+        assert!(matches!(r, AbRestore::LimitsOnly { .. }) && r.ok());
+        assert!(r.result_line(Some(&saved)).contains("other bytes differ"));
+        let r = AbRestore::judge(Some(&saved), Some(&probed), true);
+        assert!(!r.ok());
+        let line = r.result_line(Some(&saved));
+        assert!(line.contains("AB RESTORE FAILED") && line.contains("(100/30/30 W)"));
+        assert!(line.contains("was 0400000f2d00023b00 (15/45/0 W)"));
+        let r = AbRestore::judge(None, Some(&probed), true);
+        assert_eq!(r, AbRestore::NotSaved);
+        assert!(!r.ok());
+
+        let row = ab_row(Some(&saved), Some(&back), &AbRestore::Restored);
+        assert_eq!(
+            (row.tlv.as_str(), row.before.as_str(), row.after.as_str()),
+            ("AB", "15/45/0 W", "15/45/0 W")
+        );
+        assert_eq!(row.result, "restored");
+        assert_eq!(ab_row(Some(&saved), None, &r).after, "-");
+    }
+
+    #[test]
+    fn saved_ab_becomes_its_write_back() {
+        let g = CustomProfileGuess::parse(&h("04 00 00 0f 2d 00 02 3b 00")).unwrap();
+        let c = CustomPower::from_stored(&g).unwrap();
+        assert_eq!(c.mode, 2);
+        assert_eq!(c.watts, [15, 45, 0]);
+        assert_eq!(c.masks, [0x02, 0x3B, 0]);
+        // Status after the write-back, then after AI is restored.
+        let mut st = status();
+        st.charging_mode = Some(2);
+        st.custom_profile = Some(h("04 01 00 0f 2d 00 02 3b 00"));
+        assert_eq!(Write::CustomPower(c).reflected(&st), Reflected::Yes);
+        st.charging_mode = Some(0);
+        st.custom_profile = Some(h("04 00 00 0f 2d 00 02 3b 00"));
+        assert_eq!(
+            Write::ChargingMode(ChargingMode::Intelligent).reflected(&st),
+            Reflected::Yes
+        );
     }
 
     #[test]
@@ -677,7 +926,7 @@ mod tests {
             assert!(CustomPower::new(2, probe_caps(&st)).is_ok());
         }
         let g = CustomProfileGuess {
-            profile: 0,
+            active: 0,
             auto_exit: 0,
             watts: [0, 55, 105],
             masks: [0, 0x3B, 0x3B],

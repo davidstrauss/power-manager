@@ -8,7 +8,7 @@
 //! means the opcode exists, so callers confirm a write by reading status back
 //! ([`Write::reflected`]).
 
-use crate::a2687::{Status, PORT_COUNT, PORT_NAMES};
+use crate::a2687::{CustomProfileGuess, Status, PORT_COUNT, PORT_NAMES};
 use crate::opcodes;
 use crate::requests::Brightness;
 use crate::tlv::{encode_command, LengthMode, Trailer, Value};
@@ -229,8 +229,12 @@ impl CustomPower {
     pub const MIN_PORT_W: u8 = 15;
     pub const MAX_PORT_W: u8 = 140;
     pub const MAX_TOTAL_W: u32 = 160;
+    /// The `A2` value that selects custom mode on the A2687 (§16, confirmed
+    /// on hardware; 4 left `AA` unchanged).
+    pub const MODE: u8 = 2;
 
-    pub fn new(mode: u8, watts: [u8; PORT_COUNT]) -> Result<Self, String> {
+    /// Whether every port is 0 or 15–140 W and the total is at most 160 W.
+    pub fn check_watts(watts: &[u8; PORT_COUNT]) -> Result<(), String> {
         for (w, name) in watts.iter().zip(PORT_NAMES) {
             if *w != 0 && !(Self::MIN_PORT_W..=Self::MAX_PORT_W).contains(w) {
                 return Err(format!(
@@ -247,6 +251,44 @@ impl CustomPower {
                 Self::MAX_TOTAL_W
             ));
         }
+        Ok(())
+    }
+
+    /// The write that puts a stored profile (status `AB`) back as it was:
+    /// custom mode, profile 1, and `AB`'s auto exit, watts and masks. It
+    /// leaves custom mode on; write the previous charging mode afterwards to
+    /// leave it (the charger keeps the limits and clears the active flag).
+    pub fn from_stored(stored: &CustomProfileGuess) -> Result<Self, String> {
+        Self::check_watts(&stored.watts)?;
+        Ok(CustomPower {
+            mode: Self::MODE,
+            profile: 1,
+            auto_exit: stored.auto_exit != 0,
+            watts: stored.watts,
+            masks: stored.masks,
+        })
+    }
+
+    /// Whether status shows this profile in force: `AA` is the custom mode
+    /// and `AB` holds these port watts. The charger acknowledges the write
+    /// with status 0x04 even when it applies it, so this read-back, not the
+    /// acknowledgement, is what counts.
+    pub fn applied(&self, s: &Status) -> Reflected {
+        let stored = s
+            .custom_profile
+            .as_deref()
+            .and_then(CustomProfileGuess::parse);
+        match (s.charging_mode, stored) {
+            (None, _) => Reflected::Unknown,
+            (Some(aa), _) if aa != self.mode => Reflected::No,
+            (_, None) => Reflected::Unknown,
+            (_, Some(g)) if g.watts == self.watts => Reflected::Yes,
+            _ => Reflected::No,
+        }
+    }
+
+    pub fn new(mode: u8, watts: [u8; PORT_COUNT]) -> Result<Self, String> {
+        Self::check_watts(&watts)?;
         Ok(CustomPower {
             mode,
             profile: 1,
@@ -367,7 +409,11 @@ impl Write {
         }
     }
 
+    /// For the custom profile this checks `AB`'s watts as well as `AA`.
     pub fn reflected(&self, s: &Status) -> Reflected {
+        if let Write::CustomPower(c) = self {
+            return c.applied(s);
+        }
         match self.observed(s) {
             None => Reflected::Unknown,
             Some(v) if v == self.expected() => Reflected::Yes,
@@ -506,6 +552,58 @@ mod tests {
         );
         assert!(CustomPower::new(2, [130, 15, 15]).is_ok());
         assert_eq!(protocol::DEFAULT, 0x3B);
+    }
+
+    /// `AB` → the write that restores it, and the read-back that confirms it.
+    #[test]
+    fn stored_profile_round_trip() {
+        // The user's stored profile, read while AI mode was on (§16).
+        let ab = h("04 00 00 0f 2d 00 02 3b 00");
+        let g = CustomProfileGuess::parse(&ab).unwrap();
+        let c = CustomPower::from_stored(&g).unwrap();
+        assert_eq!(c.mode, CustomPower::MODE);
+        assert_eq!((c.profile, c.auto_exit), (1, false));
+        assert_eq!(c.watts, [15, 45, 0]);
+        assert_eq!(c.masks, [0x02, 0x3B, 0x00], "masks as stored");
+        assert_eq!(
+            Write::CustomPower(c).body(1),
+            h("a10121 a2020102 a30604 01000f2d00 a40a04 020000 3b0000 000000 fe0401000000")
+        );
+        // Not in force while AA is AI; in force once AA is 2 with the watts.
+        let st = |aa: u8, ab: &str| Status {
+            charging_mode: Some(aa),
+            custom_profile: Some(h(ab)),
+            ..Status::default()
+        };
+        assert_eq!(
+            c.applied(&st(0, "04 00 00 0f 2d 00 02 3b 00")),
+            Reflected::No
+        );
+        assert_eq!(
+            c.applied(&st(2, "04 01 00 0f 2d 00 02 3b 00")),
+            Reflected::Yes
+        );
+        assert_eq!(
+            c.applied(&st(2, "04 01 00 64 1e 1e 3b 3b 3b")),
+            Reflected::No
+        );
+        assert_eq!(
+            Write::CustomPower(c).reflected(&st(2, "04 01 00 0f 2d 00 3b 3b 00")),
+            Reflected::Yes,
+            "the masks are not compared"
+        );
+        let no_ab = Status {
+            charging_mode: Some(2),
+            ..Status::default()
+        };
+        assert_eq!(c.applied(&no_ab), Reflected::Unknown);
+        assert_eq!(c.applied(&Status::default()), Reflected::Unknown);
+        // A stored profile the charger could not take is not written back.
+        let bad = CustomProfileGuess::parse(&h("00 00 0a 00 00 3b 00 00")).unwrap();
+        assert!(CustomPower::from_stored(&bad).is_err());
+        assert!(CustomPower::check_watts(&[0, 0, 0]).is_ok());
+        assert!(CustomPower::check_watts(&[140, 20, 0]).is_ok());
+        assert!(CustomPower::check_watts(&[140, 21, 0]).is_err());
     }
 
     #[test]

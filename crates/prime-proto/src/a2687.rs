@@ -69,12 +69,15 @@ impl PortControl {
     }
 }
 
-/// The stored custom charging profile as guessed from status `AB` (§16):
-/// `04, profile, auto exit, C1 W, C2 W, C3 W, C1 mask, C2 mask, C3 mask`.
-/// Low confidence: one live value (`00 00 00 37 69 00 3b 3b`) fits it.
+/// The stored custom charging profile from status `AB` (§16):
+/// `04, active, auto exit, C1 W, C2 W, C3 W, C1 mask, C2 mask, C3 mask`.
+/// The active flag and the port watts are confirmed on hardware (it reads 1
+/// while custom mode is on and 0 once another mode is chosen, with the
+/// limits kept); the rest is inferred.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomProfileGuess {
-    pub profile: u8,
+    /// 1 while custom mode is the charging mode.
+    pub active: u8,
     pub auto_exit: u8,
     pub watts: [u8; PORT_COUNT],
     pub masks: [u8; PORT_COUNT],
@@ -88,11 +91,27 @@ impl CustomProfileGuess {
             _ => return None,
         };
         Some(CustomProfileGuess {
-            profile: d[0],
+            active: d[0],
             auto_exit: d[1],
             watts: [d[2], d[3], d[4]],
             masks: [d[5], d[6], d[7]],
         })
+    }
+
+    /// The same limits: auto exit and port watts (the active flag and the
+    /// masks are left out).
+    pub fn same_limits(&self, other: &CustomProfileGuess) -> bool {
+        self.auto_exit == other.auto_exit && self.watts == other.watts
+    }
+
+    /// The same stored profile, ignoring only the active flag.
+    pub fn same_profile(&self, other: &CustomProfileGuess) -> bool {
+        self.same_limits(other) && self.masks == other.masks
+    }
+
+    /// Port watts as `15/45/0 W`.
+    pub fn watts_text(&self) -> String {
+        format!("{}/{}/{} W", self.watts[0], self.watts[1], self.watts[2])
     }
 }
 
@@ -371,6 +390,23 @@ mod tests {
         assert_eq!(g.watts, [0, 55, 105]);
         assert_eq!(g.masks, [0, 0x3B, 0x3B]);
         assert_eq!(PortControl::parse(&h("04 01 02")), None);
+    }
+
+    #[test]
+    fn stored_profile_comparisons() {
+        // The user's profile before and after a custom-mode round trip (§16).
+        let stored = CustomProfileGuess::parse(&h("04 00 00 0f 2d 00 02 3b 00")).unwrap();
+        assert_eq!(stored.active, 0);
+        assert_eq!(stored.watts, [15, 45, 0]);
+        assert_eq!(stored.watts_text(), "15/45/0 W");
+        let active = CustomProfileGuess::parse(&h("01 00 0f 2d 00 02 3b 00")).unwrap();
+        assert_eq!(active.active, 1);
+        assert!(stored.same_profile(&active), "only the active flag differs");
+        let masks = CustomProfileGuess::parse(&h("00 00 0f 2d 00 3b 3b 00")).unwrap();
+        assert!(stored.same_limits(&masks) && !stored.same_profile(&masks));
+        let other = CustomProfileGuess::parse(&h("00 00 64 1e 1e 3b 3b 3b")).unwrap();
+        assert!(!stored.same_limits(&other));
+        assert_eq!(CustomProfileGuess::parse(&h("04 00 0f")), None);
     }
 
     #[test]
