@@ -19,6 +19,7 @@ pub mod opcodes;
 pub mod ota;
 pub mod reply;
 pub mod requests;
+pub mod screensaver;
 pub mod settings;
 pub mod status;
 pub mod tlv;

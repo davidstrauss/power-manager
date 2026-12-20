@@ -143,6 +143,8 @@ pub enum Value {
     U16(u16),
     U32(u32),
     Bytes(Vec<u8>),
+    /// Type 0, ASCII text (the A2687 screensaver select's `FD` field).
+    Text(String),
 }
 
 impl Value {
@@ -152,6 +154,7 @@ impl Value {
             Value::U16(_) => ValueType::U16 as u8,
             Value::U32(_) => ValueType::U32 as u8,
             Value::Bytes(_) => ValueType::Bytes as u8,
+            Value::Text(_) => ValueType::Text as u8,
         }
     }
 
@@ -161,6 +164,7 @@ impl Value {
             Value::U16(v) => v.to_le_bytes().to_vec(),
             Value::U32(v) => v.to_le_bytes().to_vec(),
             Value::Bytes(b) => b.clone(),
+            Value::Text(s) => s.as_bytes().to_vec(),
         }
     }
 }
