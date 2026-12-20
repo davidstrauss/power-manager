@@ -316,6 +316,21 @@ pub fn config_dir() -> PathBuf {
     base.join(CONFIG_DIR_NAME)
 }
 
+/// `$XDG_DATA_HOME/power-manager` (inside Flatpak that is
+/// `~/.var/app/<id>/data/power-manager`): downloaded firmware.
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|x| !x.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join(CONFIG_DIR_NAME)
+}
+
 pub fn load_state(dir: &Path) -> AppState {
     let mut s: AppState = fs::read(dir.join("state.json"))
         .ok()

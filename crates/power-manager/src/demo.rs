@@ -18,6 +18,7 @@ use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisCo
 use crate::store::{AccountSummary, AppState};
 use crate::this_computer::{Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, SavedProfile, TravelLimits, TravelView};
+use crate::update::{self, FirmwareEvent, Offer, Op, OpEvent, Readiness};
 use prime_proto::a2687::{FirmwareVersion, PortControl, PortReading, Status, PORT_COUNT};
 use prime_proto::settings::{Choice, CustomPower, Orientation, ScreenOffTime, Write};
 use std::f64::consts::TAU;
@@ -117,6 +118,34 @@ const DEMO_POWER: PowerState = PowerState {
     battery_external: Some(true),
     battery_percent: Some(76),
 };
+/// The firmware the fake update offers and installs.
+const NEW_FIRMWARE: u16 = 1700;
+/// Seconds the fake download takes.
+const DOWNLOAD_SECS: u32 = 2;
+/// The fake transfer: seconds of sending, packets, and the restart.
+const FLASH_SECS: u32 = 20;
+const FLASH_PACKETS: u16 = 1639;
+const REBOOT_SECS: u32 = 4;
+
+/// The made-up update the demo offers.
+fn demo_offer() -> Offer {
+    Offer {
+        version: FirmwareVersion(NEW_FIRMWARE).to_string(),
+        size: Some(1_245_184),
+        notes: Some(
+            "Improves power sharing between the ports.\nFixes the screen staying on after \
+             unplugging."
+                .into(),
+        ),
+    }
+}
+
+fn op_event(session: u64, e: OpEvent) -> Event {
+    Event::Charger {
+        session,
+        event: ChargerEvent::Op(e),
+    }
+}
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -319,6 +348,16 @@ struct Session {
     run: Option<Run>,
 }
 
+/// A simulated firmware update or picture upload, moved on every second.
+struct DemoOp {
+    op: Op,
+    /// The session id of its events, and of the session opened after it.
+    session: u64,
+    /// Seconds since it started.
+    step: u32,
+    cancelled: bool,
+}
+
 struct Demo {
     ev: EventTx,
     scenario: Scenario,
@@ -328,6 +367,11 @@ struct Demo {
     matcher: Matcher,
     wifi: Option<String>,
     session: Option<Session>,
+    /// The fake charger's firmware (it changes after the fake update).
+    firmware: u16,
+    /// Seconds into the fake download, while one runs.
+    download: Option<u32>,
+    op: Option<DemoOp>,
 }
 
 impl Demo {
@@ -365,6 +409,9 @@ impl Demo {
             }),
             wifi,
             session: None,
+            firmware: FIRMWARE,
+            download: None,
+            op: None,
         }
     }
 
@@ -454,7 +501,7 @@ impl Demo {
                         sn: SERIAL.into(),
                         model: Some(MODEL.into()),
                         name: Some(NAME.into()),
-                        firmware: Some(FirmwareVersion(FIRMWARE).to_string()),
+                        firmware: Some(FirmwareVersion(self.firmware).to_string()),
                         mac: Some(MAC.into()),
                     }])));
                 }
@@ -465,6 +512,7 @@ impl Demo {
                 }])));
                 self.emit(Event::RefreshFinished);
             }
+            Cmd::Connect { .. } | Cmd::Pair { .. } | Cmd::Disconnect if self.op.is_some() => {}
             Cmd::Connect {
                 session, identity, ..
             } => {
@@ -546,6 +594,150 @@ impl Demo {
                     self.emit(Event::Background(Ok(())));
                 }
             }
+            Cmd::CheckFirmware { .. } => {
+                let r = match (&self.account, self.firmware < NEW_FIRMWARE) {
+                    (None, _) => Err(update::GUEST_CHECK.into()),
+                    (Some(_), true) => Ok(Some(demo_offer())),
+                    (Some(_), false) => Ok(None),
+                };
+                self.emit(Event::Firmware(FirmwareEvent::Checked(r)));
+            }
+            Cmd::DownloadFirmware { .. } => self.download = Some(0),
+            Cmd::InstallFirmware {
+                session,
+                typed_serial,
+            } => {
+                if self.op.is_some() {
+                    return;
+                }
+                if typed_serial.trim() != SERIAL {
+                    self.emit(op_event(
+                        session,
+                        OpEvent::Finished {
+                            op: Op::Firmware,
+                            ok: false,
+                            message: "The serial number typed is not this charger's. Nothing \
+                                      was sent."
+                                .into(),
+                        },
+                    ));
+                    return;
+                }
+                self.start_op(Op::Firmware, session);
+            }
+            Cmd::CancelTransfer => {
+                if let Some(o) = self.op.as_mut() {
+                    o.cancelled = true;
+                }
+            }
+            Cmd::FirmwareFound { .. } | Cmd::FirmwareDownloaded { .. } | Cmd::OpFinished { .. } => {
+            }
+        }
+    }
+
+    /// Start a simulated operation: the charger page's session ends, as in
+    /// the real backend, and comes back when it is over.
+    fn start_op(&mut self, op: Op, session: u64) {
+        self.end_session();
+        self.op = Some(DemoOp {
+            op,
+            session,
+            step: 0,
+            cancelled: false,
+        });
+    }
+
+    /// One second of the fake download and of the fake operation.
+    fn tick_op(&mut self) {
+        if let Some(t) = self.download.as_mut() {
+            *t += 1;
+            let t = *t;
+            let total = demo_offer().size.unwrap_or(0);
+            if t <= DOWNLOAD_SECS {
+                self.emit(Event::Firmware(FirmwareEvent::Downloading {
+                    received: total * u64::from(t) / u64::from(DOWNLOAD_SECS),
+                    total: Some(total),
+                }));
+            } else {
+                self.download = None;
+                self.emit(Event::Firmware(FirmwareEvent::Downloaded(Ok(
+                    Readiness::default(),
+                ))));
+            }
+        }
+        let Some(o) = self.op.as_mut() else { return };
+        let (session, op, step, cancelled) = (o.session, o.op, o.step, o.cancelled);
+        o.step += 1;
+        let (sending, total) = match op {
+            Op::Firmware => (FLASH_SECS, FLASH_PACKETS),
+        };
+        let progress = |title: &str, fraction: Option<f64>, left: Option<u32>| {
+            op_event(
+                session,
+                OpEvent::Progress {
+                    op,
+                    title: title.into(),
+                    fraction,
+                    left: left.map(|s| Duration::from_secs(u64::from(s))),
+                },
+            )
+        };
+        let sent = |s: u32| u32::from(total) * s.min(sending) / sending;
+        let finished =
+            |ok: bool, message: String| op_event(session, OpEvent::Finished { op, ok, message });
+        let event = match step {
+            _ if cancelled => {
+                let what = match op {
+                    Op::Firmware => update::AFTER_STOP,
+                };
+                Some(finished(
+                    false,
+                    format!(
+                        "Cancelled at {} of {total}. {what}",
+                        sent(step.saturating_sub(1))
+                    ),
+                ))
+            }
+            0 => Some(progress("Connecting to the charger", None, None)),
+            s if s <= sending => Some(progress(
+                match op {
+                    Op::Firmware => "Sending the update",
+                },
+                Some(f64::from(sent(s)) / f64::from(total)),
+                Some(sending - s + 1),
+            )),
+            s if op == Op::Firmware && s <= sending + REBOOT_SECS => Some(progress(
+                "Installing: the charger restarts",
+                None,
+                Some(sending + REBOOT_SECS - s),
+            )),
+            _ => {
+                let message = match op {
+                    Op::Firmware => {
+                        let was = FirmwareVersion(self.firmware).to_string();
+                        self.firmware = NEW_FIRMWARE;
+                        format!(
+                            "The charger now runs firmware {} (it had {was}). The update worked.",
+                            FirmwareVersion(NEW_FIRMWARE)
+                        )
+                    }
+                };
+                Some(finished(true, message))
+            }
+        };
+        let done = matches!(
+            &event,
+            Some(Event::Charger {
+                event: ChargerEvent::Op(OpEvent::Finished { .. }),
+                ..
+            })
+        );
+        if let Some(e) = event {
+            self.emit(e);
+        }
+        if done {
+            self.op = None;
+            self.start_session(session, true);
         }
     }
 
@@ -561,7 +753,8 @@ impl Demo {
             return;
         }
         let config = self.state.travel.config();
-        let status = initial_status(self.scenario, config.limits);
+        let mut status = initial_status(self.scenario, config.limits);
+        status.firmware = Some(FirmwareVersion(self.firmware));
         // In the travel scenario the user's own setup was saved when travel
         // mode first applied its limits.
         let saved = (self.scenario == Scenario::Travel).then(|| SavedProfile {
@@ -667,6 +860,7 @@ impl Demo {
     /// One second passed: the load test's next step, new readings, and
     /// travel mode's next step.
     fn tick(&mut self) {
+        self.tick_op();
         let t = self.t();
         let now = Instant::now();
         let Some(s) = self.session.as_mut() else {

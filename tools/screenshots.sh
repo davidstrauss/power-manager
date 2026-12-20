@@ -58,6 +58,11 @@ shot airplane-networks.png travel airplane top 640x860 light
 # The load test in its second step: about 3 s of lead-in, then 2 s busy
 # and 3 s resting per step.
 shot this-computer-detection.png detect charger top 640x800 light 10.6
+# The firmware update's confirmation, after the demo's fake check and
+# download (about 3 s).
+shot firmware-install.png 1 install firmware 640x900 light 7
+# The fake update, about 40% sent.
+shot firmware-update.png 1 updating firmware 640x560 light 13
 
 if command -v oxipng >/dev/null; then
   oxipng -q -o 4 --strip safe "$out"/*.png

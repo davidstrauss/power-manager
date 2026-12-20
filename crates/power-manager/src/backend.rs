@@ -10,7 +10,8 @@ use crate::model::{
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort, TravelCharger};
 use crate::this_computer::{self, Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
-use anker_cloud::{AnkerClient, ClientInfo, Region};
+use crate::update::{self, FirmwareEvent, Op, OpEvent, Readiness};
+use anker_cloud::{AnkerClient, ClientInfo, OtaCheckParams, OtaUpdate, Region};
 use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
 use prime_proto::a2687::Status;
@@ -20,12 +21,15 @@ use prime_proto::opcodes::{
     BIND_SUCCESS, GET_ALL_INFO, SET_AUTO_ROTATE, SET_BRIGHTNESS, SET_CHARGING_MODE,
     SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
 };
+use prime_proto::ota::{self, OtaConfig, Transfer};
 use prime_proto::requests::{self, StatusBody};
 use prime_proto::settings::{CustomPower, Write};
+use prime_update::firmware::{self, ChargerFacts, Policy};
+use prime_update::{drive, status as readback};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -68,6 +72,22 @@ pub const ALLOWLIST: Allowlist = Allowlist::new(&EXTRA);
 /// (see [`prime_proto::models`]), so the app never uses it today.
 static READ_ONLY_EXTRA: [Entry; 1] = [telemetry(GET_ALL_INFO, "read: get all device info")];
 pub const READ_ONLY_ALLOWLIST: Allowlist = Allowlist::new(&READ_ONLY_EXTRA);
+
+/// The firmware update's own list, used only for the session of a transfer
+/// the user confirmed by typing the serial number: the handshake, read all
+/// info, and the MCU path of the update (§7.4): condition check `00 89`,
+/// image start `00 63` and image data `00 64`. The app flashes no module
+/// image, so `00 2E`/`00 2F` are not on it; no setting write or bind is.
+static FIRMWARE_EXTRA: [Entry; 4] = [
+    telemetry(GET_ALL_INFO, "read: get all device info"),
+    telemetry(
+        ota::CHECK_CONDITIONS,
+        "firmware update: 00 89 condition check",
+    ),
+    telemetry(ota::MCU_START, "firmware update: 00 63 MCU image start"),
+    telemetry(ota::MCU_DATA, "firmware update: 00 64 MCU image data"),
+];
+pub const FIRMWARE_ALLOWLIST: Allowlist = Allowlist::new(&FIRMWARE_EXTRA);
 
 /// The allowlist for a model's support level: the full one only for a tested
 /// model, the read-only one for an untested model, and none at all (no
@@ -204,6 +224,43 @@ pub enum Cmd {
         switched_on: bool,
         result: Result<(), String>,
     },
+    /// Ask Anker whether it offers newer firmware for the open charger
+    /// (signed in only). `installed`: the version the charger reports.
+    CheckFirmware {
+        serial: String,
+        installed: String,
+        mac: Option<String>,
+    },
+    /// From the check's task: Anker's answer, kept for the download.
+    FirmwareFound {
+        serial: String,
+        updates: Vec<OtaUpdate>,
+    },
+    /// Download and verify the update found, then check it against the
+    /// charger's serial and version.
+    DownloadFirmware {
+        serial: String,
+        installed: String,
+    },
+    /// From the download's task: the verified update is in `dir`.
+    FirmwareDownloaded {
+        serial: String,
+        dir: PathBuf,
+    },
+    /// Install the downloaded update. The user typed `typed_serial` in the
+    /// confirmation; it must be the serial the charger reports on the
+    /// transfer's own session. `session`: the id of the operation's events
+    /// and of the session opened again after it.
+    InstallFirmware {
+        session: u64,
+        typed_serial: String,
+    },
+    /// Stop the transfer under way.
+    CancelTransfer,
+    /// From an operation's task: it is over; connect again as `session`.
+    OpFinished {
+        session: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -240,6 +297,8 @@ pub enum Event {
     /// Travel mode could not be put on (or taken off) the charger while the
     /// window was closed.
     BackgroundTravelProblem(String),
+    /// Checking for and downloading a firmware update.
+    Firmware(FirmwareEvent),
     /// About the session with id `session` (older sessions' events are stale).
     Charger {
         session: u64,
@@ -272,6 +331,8 @@ pub enum ChargerEvent {
     Travel(TravelView),
     /// Travel mode ended and the user's own setup is back (described).
     TravelRestored(String),
+    /// A firmware update or picture upload: its progress and result.
+    Op(OpEvent),
     Ended(EndReason),
 }
 
@@ -354,6 +415,31 @@ struct TravelSetup {
     dir: PathBuf,
 }
 
+/// How the charger page's session was opened, to open it again after a
+/// firmware update or picture upload.
+#[derive(Clone)]
+struct LinkParams {
+    mac: String,
+    user_id: Option<String>,
+    name: Option<String>,
+    model: Option<String>,
+}
+
+/// What Anker offered for a charger, and where the verified download is.
+#[derive(Clone)]
+struct FirmwareFound {
+    serial: String,
+    updates: Vec<OtaUpdate>,
+    dir: Option<PathBuf>,
+}
+
+/// A firmware update or picture upload under way. No charger session runs
+/// beside it: writes, travel mode and the load test wait until it ends.
+struct OpRunning {
+    cancel: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
 struct Backend {
     ev: EventTx,
     own: mpsc::UnboundedSender<Cmd>,
@@ -362,6 +448,9 @@ struct Backend {
     account: Option<AccountSession>,
     guest: Option<String>,
     session: Option<Running>,
+    link: Option<LinkParams>,
+    firmware: Option<FirmwareFound>,
+    op: Option<OpRunning>,
     /// Airplane networks: the built-in list plus the user's marks.
     matcher: Matcher,
     watch: Watch,
@@ -386,6 +475,9 @@ impl Backend {
             account: None,
             guest: None,
             session: None,
+            link: None,
+            firmware: None,
+            op: None,
             watch: Watch::default(),
             wifi: None,
             wifi_shown: None,
@@ -398,10 +490,20 @@ impl Backend {
         self.session.as_ref().filter(|r| !r.task.is_finished())
     }
 
+    /// A firmware update or picture upload holds the charger.
+    fn busy(&self) -> bool {
+        self.op.as_ref().is_some_and(|o| !o.task.is_finished())
+    }
+
     /// Send travel mode's settings to the charger session, if one is open.
     /// With the window hidden and no session, connect to the charger opened
     /// last just long enough to apply them (or put the user's setup back).
+    /// Nothing is sent during a firmware update or picture upload; the
+    /// session opened after it starts from the saved settings.
     async fn travel_to_session(&mut self) {
+        if self.busy() {
+            return;
+        }
         if let Some(r) = self.open_session() {
             let _ = r.tx.send(SessCmd::Travel(self.state.travel.config()));
         } else if self.hidden {
@@ -586,7 +688,8 @@ impl Backend {
                 // Runs on its own so a slow scan does not hold up connecting.
                 let account = self.account.clone();
                 // Scanning while connected could disturb the session.
-                let scan = self.session.as_ref().is_none_or(|r| r.task.is_finished());
+                let scan =
+                    self.session.as_ref().is_none_or(|r| r.task.is_finished()) && !self.busy();
                 let ev = self.ev.clone();
                 tokio::spawn(async move {
                     if let Some(a) = account {
@@ -598,6 +701,9 @@ impl Backend {
                     let _ = ev.try_send(Event::RefreshFinished);
                 });
             }
+            // The charger page cannot be left during an operation, and the
+            // session comes back by itself after it.
+            Cmd::Connect { .. } | Cmd::Pair { .. } | Cmd::Disconnect if self.busy() => {}
             Cmd::Connect {
                 session,
                 mac,
@@ -726,7 +832,150 @@ impl Backend {
                 }
                 self.emit(Event::Background(result));
             }
+            Cmd::CheckFirmware {
+                serial,
+                installed,
+                mac,
+            } => self.check_firmware(serial, installed, mac),
+            Cmd::FirmwareFound { serial, updates } => {
+                self.firmware = Some(FirmwareFound {
+                    serial,
+                    updates,
+                    dir: None,
+                });
+            }
+            Cmd::DownloadFirmware { serial, installed } => {
+                self.download_firmware(serial, installed);
+            }
+            Cmd::FirmwareDownloaded { serial, dir } => {
+                if let Some(f) = self.firmware.as_mut().filter(|f| f.serial == serial) {
+                    f.dir = Some(dir);
+                }
+            }
+            Cmd::InstallFirmware {
+                session,
+                typed_serial,
+            } => self.install_firmware(session, typed_serial).await,
+            Cmd::CancelTransfer => {
+                if let Some(o) = &self.op {
+                    let _ = o.cancel.send(true);
+                }
+            }
+            Cmd::OpFinished { session } => {
+                self.op = None;
+                if let Some(l) = self.link.clone() {
+                    self.start_session(session, l.mac, l.user_id, false, l.name, l.model)
+                        .await;
+                }
+            }
         }
+    }
+
+    /// Ask Anker on a task of its own; the answer comes back as
+    /// [`Event::Firmware`] (and the offer as [`Cmd::FirmwareFound`]).
+    fn check_firmware(&self, serial: String, installed: String, mac: Option<String>) {
+        let done = |r| Event::Firmware(FirmwareEvent::Checked(r));
+        let Some(account) = self.account.clone() else {
+            self.emit(done(Err(update::GUEST_CHECK.into())));
+            return;
+        };
+        let (ev, own) = (self.ev.clone(), self.own.clone());
+        tokio::spawn(async move {
+            let r = ota_updates(&account, &serial, &installed, mac).await;
+            let r = r.map(|updates| {
+                let offer = update::offer_of(&updates, &installed);
+                let _ = own.send(Cmd::FirmwareFound { serial, updates });
+                offer
+            });
+            let _ = ev.try_send(done(r));
+        });
+    }
+
+    /// Download the update found into the app's data directory, verify it
+    /// (size and MD5, then again as the flash will read it) and check it
+    /// against the charger.
+    fn download_firmware(&self, serial: String, installed: String) {
+        let done = |r| Event::Firmware(FirmwareEvent::Downloaded(r));
+        let found = self.firmware.clone().filter(|f| f.serial == serial);
+        let (Some(account), Some(found)) = (self.account.clone(), found) else {
+            self.emit(done(Err("Check for updates first.".into())));
+            return;
+        };
+        if !serial.chars().all(|c| c.is_ascii_alphanumeric()) || serial.is_empty() {
+            self.emit(done(Err(format!("“{serial}” is not a serial number."))));
+            return;
+        }
+        let dir = store::data_dir().join("firmware").join(&serial);
+        let (ev, own) = (self.ev.clone(), self.own.clone());
+        tokio::spawn(async move {
+            let r = download(&account, &serial, &found.updates, &dir, &ev).await;
+            let r = r.and_then(|()| {
+                let fw = firmware::load(&dir)?;
+                let facts = ChargerFacts {
+                    serial: Some(serial.clone()),
+                    firmware: Some(installed),
+                    module: None,
+                };
+                let checked = firmware::check(&fw, &facts, Policy::APP);
+                Ok(Readiness {
+                    problems: checked.problems,
+                })
+            });
+            if r.is_ok() {
+                let _ = own.send(Cmd::FirmwareDownloaded { serial, dir });
+            }
+            let _ = ev.try_send(done(r));
+        });
+    }
+
+    /// Start the confirmed firmware update: the charger page's session ends,
+    /// and a session with [`FIRMWARE_ALLOWLIST`] is opened for the transfer
+    /// only. Refused unless the model is Supported and an update was
+    /// downloaded; the transfer's task checks serial, model and version
+    /// again on its own session.
+    async fn install_firmware(&mut self, session: u64, typed_serial: String) {
+        let ev = self.ev.clone();
+        let send = move |event: ChargerEvent| {
+            let _ = ev.try_send(Event::Charger { session, event });
+        };
+        if self.busy() {
+            return;
+        }
+        let dir = self.firmware.as_ref().and_then(|f| f.dir.clone());
+        let link = match (self.link.clone(), dir) {
+            (Some(l), Some(_)) if connect_refusal(l.model.as_deref()).is_some() => {
+                op_finished(&send, Op::Firmware, false, NOT_SUPPORTED);
+                return;
+            }
+            (Some(l), Some(dir)) => (l, dir),
+            _ => {
+                op_finished(&send, Op::Firmware, false, "Download the update first.");
+                return;
+            }
+        };
+        let (l, dir) = link;
+        let support = support_of(l.model.as_deref());
+        let (Some(user_id), Some(addr), true) = (
+            l.user_id.clone(),
+            prime_ble::parse_address(&l.mac),
+            support.allows_writes(),
+        ) else {
+            op_finished(&send, Op::Firmware, false, NOT_SUPPORTED);
+            return;
+        };
+        self.stop_session().await;
+        let (cancel, cancelled) = watch::channel(false);
+        let own = self.own.clone();
+        let task = tokio::spawn(async move {
+            let (ok, message) =
+                match flash(addr, &user_id, &dir, typed_serial.trim(), cancelled, &send).await {
+                    Ok(m) => (true, m),
+                    Err(m) => (false, m),
+                };
+            op_finished(&send, Op::Firmware, ok, &message);
+            let _ = own.send(Cmd::OpFinished { session });
+        });
+        self.op = Some(OpRunning { cancel, task });
     }
 
     /// Ask the Background portal on a task of its own (the user may take a
@@ -785,6 +1034,14 @@ impl Backend {
         model: Option<String>,
     ) {
         self.stop_session().await;
+        if id != BACKGROUND_SESSION {
+            self.link = Some(LinkParams {
+                mac: mac.clone(),
+                user_id: user_id.clone(),
+                name: name.clone(),
+                model: model.clone(),
+            });
+        }
         let ev = self.ev.clone();
         let send = move |event: ChargerEvent| {
             // The window ignores a background session's events; only what
@@ -916,6 +1173,299 @@ async fn account_devices(a: &AccountSession) -> Result<Vec<AccountDevice>, Strin
         .await
         .map(|(d, _)| d.iter().map(AccountDevice::from).collect())
         .map_err(|e| cloud_message(&e))
+}
+
+const NOT_SUPPORTED: &str = "Only a supported charger (the A2687) can be updated from this app.";
+
+/// Anker's answer for one charger, as the app's own OTA page asks it.
+async fn ota_updates(
+    a: &AccountSession,
+    serial: &str,
+    installed: &str,
+    mac: Option<String>,
+) -> Result<Vec<OtaUpdate>, String> {
+    let c = AnkerClient::new(a.client_info())
+        .map_err(|e| cloud_message(&e))?
+        .with_credentials(a.credentials());
+    let params = OtaCheckParams {
+        device_mac: mac,
+        ..OtaCheckParams::default()
+    };
+    c.ota_check(serial, &update::cloud_version(installed), &params)
+        .await
+        .map(|(u, _)| u)
+        .map_err(|e| cloud_message(&e))
+}
+
+/// Download every image Anker offered into `dir`, verified against its
+/// size and MD5, and write the manifest the flash reads (the same as
+/// `anker-fw download`'s).
+async fn download(
+    a: &AccountSession,
+    serial: &str,
+    updates: &[OtaUpdate],
+    dir: &Path,
+    ev: &EventTx,
+) -> Result<(), String> {
+    let images = update::downloads(updates);
+    if images.is_empty() {
+        return Err("Anker listed nothing to download.".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not save the update: {e}"))?;
+    let c = AnkerClient::new(a.client_info())
+        .map_err(|e| cloud_message(&e))?
+        .with_credentials(a.credentials());
+    let total = images
+        .iter()
+        .map(|i| i.size)
+        .sum::<Option<u64>>()
+        .filter(|t| *t > 0);
+    let mut before = 0;
+    let mut entries = Vec::new();
+    let mut failed = None;
+    for img in &images {
+        let dest = dir.join(anker_cloud::image_filename(img));
+        let r = anker_cloud::download_verified(
+            c.http(),
+            img.url.as_deref().unwrap_or_default(),
+            img.md5.as_deref(),
+            img.size,
+            &dest,
+            |received, _| {
+                let _ = ev.try_send(Event::Firmware(FirmwareEvent::Downloading {
+                    received: before + received,
+                    total,
+                }));
+            },
+        )
+        .await;
+        before += img.size.unwrap_or(0);
+        let meta = serde_json::to_value(img).unwrap_or_default();
+        let result = match r {
+            Ok(o) => Ok(serde_json::to_value(&o).unwrap_or_default()),
+            Err(e) => {
+                let why = format!("The download of {} failed: {e}", img.component);
+                failed.get_or_insert(why);
+                Err(e.to_string())
+            }
+        };
+        entries.push(firmware::manifest_entry(meta, result));
+    }
+    let m = firmware::manifest(
+        serial,
+        &now_secs().to_string(),
+        concat!("power-manager ", env!("CARGO_PKG_VERSION")),
+        entries,
+    );
+    let data = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manifest.json"), data)
+        .map_err(|e| format!("Could not save the update: {e}"))?;
+    failed.map_or(Ok(()), Err)
+}
+
+fn op_progress(
+    send: &impl Fn(ChargerEvent),
+    op: Op,
+    title: &str,
+    fraction: Option<f64>,
+    left: Option<Duration>,
+) {
+    send(ChargerEvent::Op(OpEvent::Progress {
+        op,
+        title: title.into(),
+        fraction,
+        left,
+    }));
+}
+
+fn op_finished(send: &impl Fn(ChargerEvent), op: Op, ok: bool, message: &str) {
+    send(ChargerEvent::Op(OpEvent::Finished {
+        op,
+        ok,
+        message: message.into(),
+    }));
+}
+
+/// How long the charger is given to install and restart when it names no
+/// time.
+const DEFAULT_REBOOT: Duration = Duration::from_secs(60);
+/// Attempts to read the version after the restart, and the pause between.
+const RECONNECTS: u32 = 6;
+const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
+
+/// The firmware update itself, on a session of its own with
+/// [`FIRMWARE_ALLOWLIST`]: the files verified again, the serial typed and
+/// the charger's serial, model and version checked again on this session,
+/// the transfer (prime-ctl's driver), then the restart and the version read
+/// back. `Ok` only if the charger reports a new version afterwards.
+async fn flash(
+    addr: prime_ble::Address,
+    user_id: &str,
+    dir: &Path,
+    typed_serial: &str,
+    cancelled: watch::Receiver<bool>,
+    send: &(impl Fn(ChargerEvent) + Send + Sync),
+) -> Result<String, String> {
+    let progress =
+        |title: &str, fraction, left| op_progress(send, Op::Firmware, title, fraction, left);
+    let cancel = || {
+        let mut c = cancelled.clone();
+        async move {
+            let _ = c.wait_for(|c| *c).await;
+        }
+    };
+    progress("Checking the downloaded update", None, None);
+    let fw = firmware::load(dir).map_err(|e| format!("The download did not verify: {e}"))?;
+    progress("Connecting to the charger", None, None);
+    let mut s = Session::establish(
+        addr,
+        user_id,
+        FIRMWARE_ALLOWLIST,
+        &ConnectOptions::default(),
+        |_| {},
+    )
+    .await
+    .map_err(|e| format!("{} Nothing was sent.", ble_message(&e)))?;
+    let r = async {
+        let snap = readback::read_snapshot(&mut s)
+            .await
+            .map_err(|e| ble_message(&e))?
+            .ok_or("The charger did not report its status.")?;
+        let before = readback::facts_of(&s, &snap.status);
+        let identity =
+            prime_proto::models::identify_device(None, before.serial.as_deref(), s.advert_name());
+        if identity.names_other_than(firmware::MODEL) {
+            return Err(NOT_SUPPORTED.to_string());
+        }
+        if before.serial.as_deref() != Some(typed_serial) {
+            return Err(
+                "The serial number typed is not this charger's. Nothing was sent.".to_string(),
+            );
+        }
+        let checked = firmware::check(&fw, &before, Policy::APP);
+        if !checked.problems.is_empty() {
+            return Err(format!(
+                "Not installed: {}. Nothing was sent.",
+                checked.problems.join("; ")
+            ));
+        }
+        let images: Vec<_> = checked.images.into_iter().map(|c| c.image).collect();
+        let cfg = OtaConfig::a2687(s.att_mtu());
+        let planned: Duration = ota::plan(&images, &cfg)
+            .map_err(|e| format!("{e}. Nothing was sent."))?
+            .iter()
+            .map(|p| p.min_time)
+            .sum();
+        let mut t = Transfer::new(images, user_id, readback::now(), cfg)
+            .map_err(|e| format!("{e}. Nothing was sent."))?;
+        while s
+            .recv(Duration::ZERO)
+            .await
+            .map_err(|e| ble_message(&e))?
+            .is_some()
+        {}
+        progress("Sending the update", Some(0.0), Some(planned));
+        let start = Instant::now();
+        let outcome = drive::drive(&mut s, &mut t, cancel(), |e, _| {
+            if let ota::Event::Acked { next, total, .. } = e {
+                let left = update::time_left(start.elapsed(), *next, *total, planned);
+                progress(
+                    "Sending the update",
+                    Some(f64::from(*next) / f64::from((*total).max(1))),
+                    Some(left),
+                );
+            }
+        })
+        .await
+        .map_err(|b| {
+            format!(
+                "The connection broke at packet {} of {}. {}",
+                b.acked,
+                b.total,
+                update::AFTER_STOP
+            )
+        })?;
+        let p = t.progress();
+        match outcome {
+            ota::Outcome::Aborted => Err(format!(
+                "Cancelled at packet {} of {}. {}",
+                p.acked,
+                p.total,
+                update::AFTER_STOP
+            )),
+            ota::Outcome::Failed(e) if !p.started => Err(format!(
+                "The charger did not start the update: {e}. It is unchanged."
+            )),
+            ota::Outcome::Failed(e) => {
+                Err(format!("The update failed: {e}. {}", update::AFTER_STOP))
+            }
+            ota::Outcome::Transferred { conditions, .. } => Ok((before, conditions)),
+        }
+    }
+    .await;
+    s.close().await;
+    let (before, conditions) = r?;
+
+    let reboot = conditions
+        .reboot_secs
+        .map(|s| Duration::from_secs(u64::from(s).clamp(10, 300)))
+        .unwrap_or(DEFAULT_REBOOT);
+    progress("Installing: the charger restarts", None, Some(reboot));
+    let stopped = |c: &watch::Receiver<bool>| *c.borrow();
+    tokio::select! {
+        _ = tokio::time::sleep(reboot) => {}
+        _ = cancel() => {}
+    }
+    let mut after = None;
+    for attempt in 1..=RECONNECTS {
+        if stopped(&cancelled) {
+            break;
+        }
+        progress(
+            &format!("Reading the new version (attempt {attempt} of {RECONNECTS})"),
+            None,
+            None,
+        );
+        if let Ok(mut s) = Session::establish(
+            addr,
+            user_id,
+            READ_ONLY_ALLOWLIST,
+            &ConnectOptions::default(),
+            |_| {},
+        )
+        .await
+        {
+            let snap = readback::read_snapshot(&mut s).await;
+            let facts = snap
+                .ok()
+                .flatten()
+                .map(|snap| readback::facts_of(&s, &snap.status));
+            s.close().await;
+            if facts.is_some() {
+                after = facts;
+                break;
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(RECONNECT_PAUSE) => {}
+            _ = cancel() => {}
+        }
+    }
+    let was = before.firmware.as_deref().unwrap_or("?");
+    match after.and_then(|a| a.firmware) {
+        None => Err(
+            "The update was sent, but the charger could not be read afterwards. Leave \
+                     it plugged in, then open it again to see its version."
+                .into(),
+        ),
+        Some(now) if now != was => Ok(format!(
+            "The charger now runs firmware {now} (it had {was}). The update worked."
+        )),
+        Some(now) => Err(format!(
+            "The charger still reports firmware {now}: the update did not take, and the \
+             charger kept its firmware."
+        )),
+    }
 }
 
 async fn scan_nearby() -> Result<Vec<NearbyCharger>, String> {
@@ -1480,6 +2030,54 @@ mod tests {
                         .is_err(),
                     "{op:04x} fn {f:#04x}"
                 );
+            }
+        }
+    }
+
+    fn allows(list: &Allowlist, function: u8, op: u16) -> bool {
+        list.check(&Frame::request(function, op, vec![1], true))
+            .is_ok()
+    }
+
+    /// The firmware update's list holds the handshake, the status read and
+    /// the MCU path of the update, and nothing else: no module image, no
+    /// setting write, no bind, no screensaver request.
+    #[test]
+    fn firmware_list_holds_only_the_mcu_update() {
+        let l = &FIRMWARE_ALLOWLIST;
+        for op in [ota::CHECK_CONDITIONS, ota::MCU_START, ota::MCU_DATA] {
+            assert!(allows(l, FUNCTION_TELEMETRY, op), "{op:04x}");
+            assert!(!allows(l, 0x01, op), "{op:04x} with the handshake function");
+            assert!(!allows(l, 0x11, op), "{op:04x} fn 0x11");
+        }
+        assert!(allows(l, FUNCTION_TELEMETRY, GET_ALL_INFO));
+        for op in [
+            ota::MODULE_START,
+            ota::MODULE_DATA,
+            BIND_SUCCESS,
+            0x0201,
+            0x008A,
+        ]
+        .into_iter()
+        .chain(every_write().iter().map(Write::opcode))
+        .chain(prime_proto::screensaver::REQUESTS)
+        {
+            for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                assert!(!allows(l, f, op), "{op:04x} fn {f:#04x}");
+            }
+        }
+        assert_eq!(l.entries().count(), 7 + 4);
+    }
+
+    /// The app's normal and read-only lists refuse every firmware-update
+    /// request: only the confirmed transfer's own session can send one.
+    #[test]
+    fn normal_lists_refuse_ota() {
+        for list in [&ALLOWLIST, &READ_ONLY_ALLOWLIST] {
+            for op in ota::REQUESTS {
+                for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                    assert!(!allows(list, f, op), "{op:04x} fn {f:#04x}");
+                }
             }
         }
     }

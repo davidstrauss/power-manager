@@ -11,6 +11,7 @@ mod store;
 mod this_computer;
 mod travel;
 mod ui;
+mod update;
 mod wifi;
 
 use adw::prelude::*;

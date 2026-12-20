@@ -18,6 +18,7 @@ use crate::model::{
 use crate::store::{AccountSummary, AppState};
 use crate::this_computer::{self, Placement};
 use crate::travel::{self, Phase, TravelConfig, TravelLimits, TravelView};
+use crate::update::Op;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
@@ -29,6 +30,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+mod transfers;
 
 /// The combo-row settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +242,42 @@ mod imp {
         pub history_chart: TemplateChild<HistoryChart>,
         #[template_child]
         pub history_pref_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub charger_page: TemplateChild<adw::NavigationPage>,
+        #[template_child]
+        pub firmware_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub firmware_check_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub firmware_offer_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub firmware_action_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub firmware_notes_row: TemplateChild<adw::ExpanderRow>,
+        #[template_child]
+        pub firmware_notes_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub firmware_progress_row: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub firmware_progress_title: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub firmware_progress_detail: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub firmware_cancel_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub firmware_bar: TemplateChild<gtk::ProgressBar>,
+
+        /// The open charger's serial number, once known.
+        pub serial: RefCell<Option<String>>,
+        /// Checking for, downloading and installing firmware.
+        pub fw: RefCell<transfers::FirmwareUi>,
+        /// The firmware update or picture upload under way, if any.
+        pub op: Cell<Option<Op>>,
+        /// Its stage and the quarter last announced.
+        pub op_title: RefCell<String>,
+        pub op_quarter: Cell<u8>,
+        /// Keeps the session from suspending or logging out meanwhile.
+        pub inhibit: Cell<Option<u32>>,
 
         pub cmd: OnceCell<mpsc::UnboundedSender<Cmd>>,
         pub account: RefCell<Option<AccountSummary>>,
@@ -328,6 +367,10 @@ mod imp {
     impl WindowImpl for Window {
         fn close_request(&self) -> glib::Propagation {
             let obj = self.obj();
+            // Closing would stop a firmware update or upload part way.
+            if obj.refuse_close_during_op() {
+                return glib::Propagation::Stop;
+            }
             if obj.runs_in_background() {
                 obj.hide_to_background();
                 return glib::Propagation::Stop;
@@ -445,6 +488,7 @@ impl Window {
         self.setup_history();
         self.setup_load_test();
         self.setup_background();
+        self.setup_firmware();
 
         let (tx, rx) = match crate::demo::scenario() {
             Some(s) => crate::demo::spawn(s),
@@ -513,6 +557,7 @@ impl Window {
             "ports" => imp.port1.get().upcast(),
             "travel" => imp.travel_group.get().upcast(),
             "history" => imp.history_group.get().upcast(),
+            "firmware" => imp.firmware_group.get().upcast(),
             _ => return None,
         })
     }
@@ -1241,6 +1286,7 @@ impl Window {
             Event::BackgroundTravelProblem(why) => {
                 self.toast(&glib::markup_escape_text(&why));
             }
+            Event::Firmware(e) => self.firmware_event(e),
             Event::Charger { session, event } => {
                 if session == imp.session.get() {
                     self.charger_event(event);
@@ -1438,6 +1484,8 @@ impl Window {
         imp.charger_title.set_title(&e.name);
         imp.serial_row
             .set_subtitle(e.serial.as_deref().unwrap_or("—"));
+        imp.serial.replace(e.serial.clone());
+        imp.fw.replace(Default::default());
         imp.identity.set(Some(e.identity()));
         imp.this_computer.set(None);
         imp.placement.set(Placement::Unknown);
@@ -1566,6 +1614,7 @@ impl Window {
             ChargerEvent::Connected { serial } => {
                 if let Some(s) = serial {
                     imp.serial_row.set_subtitle(&s);
+                    imp.serial.replace(Some(s));
                 }
                 self.set_conn(ConnInput::Connected);
             }
@@ -1603,6 +1652,7 @@ impl Window {
             ChargerEvent::TravelRestored(what) => self.toast(&format!(
                 "Travel mode ended. Your own setup is back: {what}"
             )),
+            ChargerEvent::Op(e) => self.op_event(e),
             ChargerEvent::WriteAck { setting, ok } => {
                 if !ok {
                     self.toast(&refused_message(setting));
@@ -1647,7 +1697,16 @@ impl Window {
             );
             imp.pair_button.set_visible(v.can_pair);
         }
-        let live = conn.is_live();
+        // No setting is written during a firmware update or upload.
+        let live = conn.is_live() && imp.op.get().is_none();
+        imp.travel_row.set_sensitive(imp.op.get().is_none());
+        imp.travel_laptop_row.set_sensitive(imp.op.get().is_none());
+        imp.travel_budget_row.set_sensitive(imp.op.get().is_none());
+        self.set_action_enabled(
+            "check-this-computer",
+            live && imp.placement.get() != Placement::Checking,
+        );
+        self.update_firmware();
         let st = imp.status.borrow().clone().unwrap_or_default();
         imp.brightness_row
             .set_sensitive(live && st.brightness.is_some());
@@ -1682,7 +1741,6 @@ impl Window {
         let p = imp.placement.get();
         imp.this_computer_row
             .set_subtitle(&this_computer::placement_text(&p, now_unix).line());
-        self.set_action_enabled("check-this-computer", p != Placement::Checking);
         imp.total_row.set_subtitle(&v.total);
         imp.total_row
             .get()

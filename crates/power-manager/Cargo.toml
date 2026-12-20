@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 prime-proto.workspace = true
 prime-ble.workspace = true
+prime-update.workspace = true
 anker-cloud.workspace = true
 tokio.workspace = true
 rand.workspace = true

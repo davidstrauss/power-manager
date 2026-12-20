@@ -447,16 +447,6 @@
                                       </object>
                                     </child>
                                     <child>
-                                      <object class="AdwActionRow" id="firmware_row">
-                                        <property name="title">Firmware</property>
-                                        <property name="subtitle">—</property>
-                                        <property name="subtitle-selectable">True</property>
-                                        <style>
-                                          <class name="property"/>
-                                        </style>
-                                      </object>
-                                    </child>
-                                    <child>
                                       <object class="AdwActionRow" id="serial_row">
                                         <property name="title">Serial Number</property>
                                         <property name="subtitle">—</property>
@@ -644,6 +634,134 @@
                                             <property name="margin-end">12</property>
                                             <property name="margin-top">12</property>
                                             <property name="margin-bottom">10</property>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="AdwPreferencesGroup" id="firmware_group">
+                                    <property name="title">Firmware</property>
+                                    <child>
+                                      <object class="AdwActionRow" id="firmware_row">
+                                        <property name="title">Installed Version</property>
+                                        <property name="subtitle">—</property>
+                                        <property name="subtitle-selectable">True</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="firmware_check_button">
+                                            <property name="label">_Check for Updates</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Check for firmware updates</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="firmware_offer_row">
+                                        <property name="visible">False</property>
+                                        <property name="title">Update Available</property>
+                                        <property name="use-markup">False</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="firmware_action_button">
+                                            <property name="label">_Download</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwExpanderRow" id="firmware_notes_row">
+                                        <property name="visible">False</property>
+                                        <property name="title">Release _Notes</property>
+                                        <property name="use-underline">True</property>
+                                        <child>
+                                          <object class="GtkListBoxRow">
+                                            <property name="activatable">False</property>
+                                            <property name="selectable">False</property>
+                                            <property name="child">
+                                              <object class="GtkLabel" id="firmware_notes_label">
+                                                <property name="xalign">0</property>
+                                                <property name="wrap">True</property>
+                                                <property name="selectable">True</property>
+                                                <property name="margin-start">12</property>
+                                                <property name="margin-end">12</property>
+                                                <property name="margin-top">10</property>
+                                                <property name="margin-bottom">10</property>
+                                              </object>
+                                            </property>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkListBoxRow" id="firmware_progress_row">
+                                        <property name="visible">False</property>
+                                        <property name="activatable">False</property>
+                                        <property name="selectable">False</property>
+                                        <property name="child">
+                                          <object class="GtkBox">
+                                            <property name="orientation">vertical</property>
+                                            <property name="spacing">10</property>
+                                            <property name="margin-start">12</property>
+                                            <property name="margin-end">12</property>
+                                            <property name="margin-top">10</property>
+                                            <property name="margin-bottom">12</property>
+                                            <child>
+                                              <object class="GtkBox">
+                                                <property name="spacing">12</property>
+                                                <child>
+                                                  <object class="GtkBox">
+                                                    <property name="orientation">vertical</property>
+                                                    <property name="spacing">3</property>
+                                                    <property name="hexpand">True</property>
+                                                    <property name="valign">center</property>
+                                                    <child>
+                                                      <object class="GtkLabel" id="firmware_progress_title">
+                                                        <property name="xalign">0</property>
+                                                        <property name="wrap">True</property>
+                                                      </object>
+                                                    </child>
+                                                    <child>
+                                                      <object class="GtkLabel" id="firmware_progress_detail">
+                                                        <property name="xalign">0</property>
+                                                        <property name="wrap">True</property>
+                                                        <style>
+                                                          <class name="dim-label"/>
+                                                          <class name="caption"/>
+                                                        </style>
+                                                      </object>
+                                                    </child>
+                                                  </object>
+                                                </child>
+                                                <child>
+                                                  <object class="GtkButton" id="firmware_cancel_button">
+                                                    <property name="label">_Cancel</property>
+                                                    <property name="use-underline">True</property>
+                                                    <property name="valign">center</property>
+                                                    <property name="tooltip-text">Stop sending at once; the charger is left to time out</property>
+                                                    <accessibility>
+                                                      <property name="label">Cancel the firmware update</property>
+                                                    </accessibility>
+                                                  </object>
+                                                </child>
+                                              </object>
+                                            </child>
+                                            <child>
+                                              <object class="GtkProgressBar" id="firmware_bar">
+                                                <accessibility>
+                                                  <property name="label">Firmware update progress</property>
+                                                </accessibility>
+                                              </object>
+                                            </child>
                                           </object>
                                         </property>
                                       </object>

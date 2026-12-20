@@ -7,9 +7,12 @@
 //!
 //! * `POWER_MANAGER_SCREENSHOT_PAGE`: `charger` (default), `chargers` or
 //!   `sign-in` (the charger list with the sign-in dialog open) or `airplane`
-//!   (the charger list with the airplane network editor open).
-//! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`
-//!   or `history`: the part of the page scrolled to the top.
+//!   (the charger list with the airplane network editor open) or `install`
+//!   (the charger page with the firmware update's confirmation open, after
+//!   the demo's fake check and download) or `updating` (the same, during
+//!   the fake update).
+//! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`,
+//!   `history` or `firmware`: the part of the page scrolled to the top.
 //! * `POWER_MANAGER_SCREENSHOT_SIZE`: logical size, default `900x1000`.
 //! * `POWER_MANAGER_SCREENSHOT_SCALE`: pixels per logical pixel, default 1.
 //! * `POWER_MANAGER_SCREENSHOT_STYLE`: `light` (default) or `dark`.
@@ -31,6 +34,10 @@ enum Page {
     Chargers,
     SignIn,
     Airplane,
+    /// The charger page with the firmware update's confirmation open.
+    Install,
+    /// The charger page during the (fake) firmware update.
+    Updating,
 }
 
 /// What to capture.
@@ -72,6 +79,8 @@ pub fn plan() -> Option<Plan> {
             Some("chargers") => Page::Chargers,
             Some("sign-in") => Page::SignIn,
             Some("airplane") => Page::Airplane,
+            Some("install") => Page::Install,
+            Some("updating") => Page::Updating,
             _ => Page::Charger,
         },
         scroll: var("SCROLL").filter(|s| s != "top"),
@@ -125,6 +134,8 @@ pub fn run(window: &Window, plan: Plan) {
                 true
             }
             Page::SignIn | Page::Airplane => false,
+            Page::Install => w.screenshot_install_step(true),
+            Page::Updating => w.screenshot_install_step(false),
         };
         if done {
             glib::ControlFlow::Break

@@ -2215,6 +2215,7 @@ dependencies = [
  "oo7",
  "prime-ble",
  "prime-proto",
+ "prime-update",
  "rand 0.8.8",
  "serde",
  "serde_json",
