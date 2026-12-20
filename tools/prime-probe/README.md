@@ -140,6 +140,31 @@ let you decrypt this one capture.
    `--user-id <your account id>`. You can redact the ID; the summary already masks it.
 4. Optionally, `--scheme ecdh` and `--try-bind` runs, and `prime.btsnoop`.
 
+## Testing a model other than the A2687
+
+Only the A2687 has been tested. The app lists other Prime models but never connects to
+them (protocol doc §2.2). If you own one, these read-only runs give what is missing
+(protocol doc §6.1, "What a read-only live view would need"). Never point `prime-ctl` at
+another model: it writes, and assumes an A2687.
+
+1. **The advert:** `scan --duration 20`. The `model:` line says what the advert
+   identifies; for most models it says "not recognised". The name, service and
+   manufacturer-data lines are what is needed to recognise the model.
+2. **The first handshake steps:** `probe <MAC> --stop-after info`. This sends connect,
+   capability negotiation and basic info only, and shows whether the charger answers
+   the A2687's encrypted handshake or needs the plaintext one (the probe falls back on its
+   own with the default `--scheme auto`), and its negotiation flags.
+3. **The rest of the handshake and the status (A2345, A91B2 only):**
+   `probe <MAC> --try-status --user-id <your account id>`. If the status poll gets no
+   answer, try `--status-function 1 --status-body doc` (the A2345 form of §6.1). A reply
+   whose `A2` is text is also printed decoded as an A2345/A91B2 status.
+4. **A1340 and other models:** stop after the handshake, `probe <MAC> --stop-after auth
+   --user-id <your account id>`. Their status requests are not `02 00` (the A1340 uses
+   `05 xx`, §6.2), so do not use `--try-status`.
+
+Paste back the full output of each run, as in [What to paste back](#what-to-paste-back),
+and say which model it is (the model number is on the label).
+
 ## Prior work and credits
 
 This probe follows public work by people who tested real A2687 units. We wrote all of

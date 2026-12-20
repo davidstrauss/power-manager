@@ -4,8 +4,9 @@
 //! **Everything here is Unverified.** No capture of either model is public;
 //! the layout comes from §6.1, and where §6.1 leaves a detail open the
 //! decoder accepts more than one form (typed or untyped values). This module
-//! only decodes; nothing in the project sends a request to these models
-//! (see [`crate::models`]).
+//! only decodes; the app never connects to these models (see
+//! [`crate::models`]), and `prime-probe` uses it to print what a read-only
+//! probe of one returns.
 //!
 //! | TLV | Content (§6.1) |
 //! |---|---|

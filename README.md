@@ -10,6 +10,18 @@ You can sign in with your Anker account, or use it without one (guest mode).
 
 This is an unofficial project, not affiliated with Anker. What's done and what's planned is in [docs/ROADMAP.md](docs/ROADMAP.md). How the chargers talk, including what has and hasn't been confirmed on hardware, is in [docs/protocol/anker-prime.md](docs/protocol/anker-prime.md).
 
+## Supported chargers
+
+| Model | Support |
+|---|---|
+| A2687, Anker Prime Charger (160W) | Full: live readings and settings, tested on hardware |
+| A1340, Anker Prime Power Bank (27,650mAh, 250W) | Detected only: listed as "Not supported yet" when seen nearby or in your Anker account; no connection |
+| A2345, Anker Prime Charger (250W) | Detected only: listed as "Not supported yet" when your Anker account has one; no connection |
+| A91B2, Anker Prime Charging Station (240W) | Detected only, as the A2345 |
+| A120J, A25X7, A1903, A110A/B/G, A1341, A2692/3/7 | Detected only, as the A2345 |
+
+The app never sends anything to a model that has not been tested. Other Anker devices seen nearby show as "model not recognised". If you own one of the other models, the read-only [`prime-probe`](tools/prime-probe/README.md#testing-a-model-other-than-the-a2687) can collect what's needed to support it.
+
 ## Screenshots
 
 <p>

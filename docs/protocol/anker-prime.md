@@ -27,7 +27,8 @@ Several public projects drive a real A2687. We read them for facts only and wrot
 - [qzz0518/Charker](https://github.com/qzz0518/Charker) (MIT), which djui credits as a cross-check for the screensaver arithmetic.
 - didim99's A2687 tool (MIT; marks its tested settings VERIFIED).
 - [thomluther/anker-solix-api](https://github.com/thomluther/anker-solix-api) (MIT): Anker cloud login encryption and endpoints.
-- Anker's public FAQ and product manuals (e.g. the 7 s reset button hold).
+- Anker's public FAQ and product manuals (e.g. the 7 s reset button hold), and its product pages for the port lists of §2.1: [A2345](https://www.anker.com/products/a2345-anker-prime-charger-250w-6-ports-ganprime), [A91B2](https://www.anker.com/products/a91b2-anker-prime-charging-station-240w-8-in-1), [A1340](https://www.anker.com/products/a1340-250w-power-bank).
+- jonnytest1's `docs/bluetooth-devices.md` (same repository as above): an A2687 advert, serial hints and the model short codes (§2.1).
 
 Licences: Hyper-Beast, LYJW131 and silviot have no licence file and AnkerLinker is PolyForm Noncommercial, so we took facts only and wrote our own code. djui/ankered, jonnytest1, didim99 and anker-solix-api are MIT.
 
@@ -57,6 +58,39 @@ For the models marked "unknown", only Anker's semantic setting names are known (
 No protocol information is known for A2343 and A9128.
 
 The chargers report the USB VID/PID of the phone or laptop plugged into a port (A2345 status `BD`, A2687 status `B4`), e.g. `291A:110A` = 26K Prime power bank, Apple `05AC:*`. These are not BLE identifiers.
+
+### 2.1 Ports and advert names (public sources)
+
+| PN | Output ports | Source | Conf. |
+|---|---|---|---|
+| A2687 | USB-C C1, C2, C3 | §12 | **Verified** |
+| A2345 | 4 × USB-C (C1 up to 140 W, C2–C4 up to 100 W), 2 × USB-A | Anker's product page "Anker Prime Charger (250W, 6 Ports, GaNPrime)" | Public |
+| A91B2 | 4 × USB-C (up to 140 W each), 2 × USB-A, 2 switched AC outlets | Anker's product page "Anker Prime Charging Station (8-in-1, 240W)" | Public |
+| A1340 | 2 × USB-C, 1 × USB-A (plus a pogo-pin input) | Anker's product page "Anker Prime Power Bank (27K, 250W)" | Public |
+
+So the six port records of the A2345 status (§6.1, `A4`–`A9`) are presumably C1–C4, A1, A2, and the A91B2's six records its USB ports (its AC outlets are switched separately). The A1340's four records (§6.2) do not match its three outputs one-to-one; perhaps the fourth is the pogo-pin input. (Unverified)
+
+**Advert names.** Only the A2687's are known:
+
+- Our A2687 advertises its serial number, `AQLDJW…` (§12; **Verified**).
+- jonnytest1's `docs/bluetooth-devices.md` reports an A2687 with serial `ASHDJVV…` advertising the name `Charging`, and its integration maps serials starting `ASHD` to the A2687. djui/ankered matches the advert name `charging` or the prefix `ashdjw`. (Public)
+- So an A2687's advert name is either its serial (prefix `AQLD` or `ASHD` so far) or the generic `Charging`. The basic-info reply of our charger also carries `A2 = "Charging"` (§12), so `Charging` is probably a family name rather than a model name.
+- **`0xFF09` is not specific to the Prime chargers.** jonnytest1's `docs/bluetooth-protocol.md` lists the `FF09`/ZX stack as shared by Anker's portable power stations and home batteries as well as the Prime chargers. An `0xFF09` advert alone therefore says "an Anker ZX device", not "an A2687". (Public)
+- The jonnytest1 docs also pair the short codes of the table above with models (B401 = A91B2, B402 = A2345, B403 = A1341, B404 = A110A, B405 = A2687, B406 = A110B, B407 = A1903, B408 = A25X7, B409 = A2692, B40A = A110G) and name the A110A "Prime Power Bank (26K, 300W)", the A110B "(20K, 220W)" and the A1903 "Prime Charging Base (150W, 3 Ports)". (Public)
+
+No public source gives the advert name or manufacturer data of an A2345, A91B2, A1340, A120J or A25X7.
+
+### 2.2 How this project identifies and supports each model
+
+`prime_proto::models` holds the table above as a registry: model code, name, ports, GATT service (§3), handshake (§4), command set (§6) and a support level. An untested model never receives a write:
+
+| Level | Meaning | Models |
+|---|---|---|
+| Supported | status and the setting writes, tested on hardware | A2687 |
+| ReadOnlyUntested | the handshake and the status read only, labelled "Untested model: read only" | none: no other model's handshake is documented with enough confidence |
+| DetectOnly | listed with its name, never connected to | every other model |
+
+A device is identified from its advert (`identify_advert`): a known serial prefix with `0xFF09` (A2687: `AQLD`, `ASHD`), or `0x2215` alone (A1340, the only model known to use it). Anything else advertising `0xFF09`, including an A2687 that advertises `Charging`, is "model not recognised" and is not connected to; a charger in the user's Anker account is identified by the model code the account's device list gives instead.
 
 ---
 
@@ -315,6 +349,18 @@ Status:
   - `03 0F` port priority
   - `03 10` button rotation
   - `03 11` theme download
+
+**How much of this is public.** None of §6.1 comes from a capture of an A2345 or A91B2: the public projects of §1 all drive A2687s. The A2687 confirms the frame, the `02 xx`/`0A xx` pairing, the port-record scaling and several opcodes that both families share (`02 04` brightness, `02 07` port switch, the screensaver transfer), but not the A2345 status TLVs, the A2345 handshake bodies (§4.1) or which key scheme these models use.
+
+**Decoded, not used (`prime_proto::a2345`).** The all-info TLVs above are decoded by pure, unit-tested functions: firmware text `A2`, error `A3`, the six port records `A4`–`A9` (with or without the type byte, 7–10 bytes), the control records `AA`–`AE` kept raw, `AF`–`B3`, `B6`, the `B7` capabilities, `BD` as VID/PID pairs (layout borrowed from the A2687's `B4`) and `FE`. `prime-probe` prints this decoding when a status reply carries a text `A2`. The app never connects to these models; to look at one, use the read-only `prime-probe` (never `prime-ctl`, which writes and assumes an A2687).
+
+**What a read-only live view would need** (so these models stay DetectOnly until a capture exists):
+
+1. The advert: name or manufacturer data that tells an A2345/A91B2 from an A2687 and from other `0xFF09` devices.
+2. The handshake actually used: whether the charger answers the A2687's fixed-key GCM frames or the plaintext §4.1 flow, the negotiation flags (§4.2), and the request bodies it accepts.
+3. Whether `00 27` (identity) or `00 23` (bind) is needed before status, and with which ID.
+4. The status request: function byte (1 or 0x0F), body (`F0: 01 00 00 00` + `FE 05 03`, or the A2687's `A1 01 21` + `FE 04`), and a sample `0A 00` reply to check the TLV table above.
+5. Whether live `03 03` pushes need the `02 0B` heartbeat (a request this project would then have to allow).
 
 ### 6.2 A1340 (Prime Power Bank 27650): ZX opcodes `05 xx`
 

@@ -61,7 +61,30 @@ In order:
 6. **Screensaver image upload** *(built in `bc51e51`, `96be92a` and `c5fbd13`, CLI only; untested on hardware)*: `02 1F`/`02 20`/`02 21`, documented publicly (protocol doc §17).
    - **As built:** `prime_proto::screensaver` (the conversion to a 240×240 JPEG with crop or letterbox, the request builders and reply parsers, and an upload state machine with ack pacing, restarts and abort, unit-tested against a simulated charger) and `prime-ctl screensaver` ([tools/prime-ctl/](../tools/prime-ctl/README.md#screensaver-experimental-untested-on-hardware)): `upload` with `--dry-run` and `--preview`, `show`, and `on`/`off` (an unverified `02 22`, behind `--yes`). Every subcommand has its own allowlist, and the probe, the app and the other subcommands refuse all four requests.
    - **Next:** a read-only dry run against the charger, then the first upload. **The app gets a screensaver UI only after a successful CLI test.**
-7. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
+7. **Other Anker Prime models** *(built as far as is safe without the hardware: detection, not control; nothing tested on another model)*: A2345 and A91B2 (decoded in the protocol doc, but from no public capture), A1340, then the others once their commands are known.
+   - **The rule:** an untested model never receives a write, and the app opens no session with it.
+   - **As built:**
+     - a model registry in `prime_proto::models` (protocol doc §2.2): each model's name, ports, GATT service, handshake, command set, advert and support level;
+     - the app's scan also looks for the A1340's `0x2215` advert and identifies devices from the registry; the charger list shows other models with their name, model and "Not supported yet", and does not open them. A device advertising `0xFF09` under an unknown name is "model not recognised" instead of being taken for an A2687 (`0xFF09` is shared by Anker's power stations too). A charger in the Anker account is identified by the model the account reports;
+     - the backend connects only to a `Supported` model, chooses the allowlist by support level (a read-only list with no write and no bind success exists for `ReadOnlyUntested`, unused so far), and refuses every write unless the model is `Supported`; unit-tested for every model and write;
+     - `prime_proto::a2345`: the A2345/A91B2 status (§6.1) decoded by pure, tested functions, used only by `prime-probe` to print what a probe returns;
+     - `prime-probe scan` names the model an advert identifies.
+   - **Support level per model:**
+
+     | Model | Level | Why |
+     |---|---|---|
+     | A2687 (160W) | Supported | tested on hardware |
+     | A2345 (250W), A91B2 (240W station) | DetectOnly | commands and status decoded (§6.1), but the handshake (§4.1) and advert are unverified; no public capture |
+     | A1340 (power bank) | DetectOnly | own service and `05 xx` commands (§6.2), all unverified; recognised from its `0x2215` advert |
+     | A120J (160W variant) | DetectOnly | "probably as the A2687" (§2) but untested; the app used to treat it as supported |
+     | A25X7, A1903, A110A/B/G, A1341, A2692/3/7 | DetectOnly | wire format unknown (§6.3) |
+
+   - **What a tester with each model would run** (all read-only, with [`prime-probe`](../tools/prime-probe/README.md#testing-a-model-other-than-the-a2687)):
+     - every model: `scan --duration 20`, for the advert name and manufacturer data the app needs to recognise it; then `probe <MAC> --stop-after info`, for which handshake scheme it answers;
+     - A2345, A91B2: `probe <MAC> --try-status --user-id <account id>`, and if the status gets no answer, again with `--status-function 1 --status-body doc`. A capture with a status reply would let these two move to "Untested model: read only" (§6.1 lists exactly what is missing);
+     - A1340 and the others: `probe <MAC> --stop-after auth --user-id <account id>`; their status request is not `02 00`.
+   - **Known limit:** an A2687 seen only nearby is recognised by its serial prefix (`AQLD`, `ASHD` so far). One that advertises another prefix or the generic name `Charging` shows as "model not recognised" and cannot be paired in guest mode; signed in, the account names its model and it works as before. Each new prefix seen on a real A2687 goes into the registry.
+   - **Follow-ups:** a read-only live view for the first model whose handshake and status are captured; `prime-ctl` does not check the model before writing (it assumes an A2687).
 
 ## Proposed
 
