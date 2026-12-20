@@ -98,6 +98,23 @@ mod tests {
         }
     }
 
+    /// Every request of the firmware-update module is refused, with every
+    /// function byte, encrypted or not.
+    #[test]
+    fn refuses_every_ota_request() {
+        for op in prime_proto::ota::REQUESTS {
+            assert!(!is_allowed(op), "{op:04X}");
+            for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                for enc in [true, false] {
+                    assert!(
+                        check_frame(&Frame::request(f, op, vec![], enc)).is_err(),
+                        "{op:04X} fn {f:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn refuses_flags_and_function_types() {
         let mut f = Frame::request(1, CONNECT, vec![], false);

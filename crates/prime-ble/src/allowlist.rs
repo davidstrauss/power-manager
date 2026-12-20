@@ -138,6 +138,23 @@ mod tests {
         assert!(list.check(&f).is_err());
     }
 
+    /// The handshake alone never lets a firmware-update request through,
+    /// whatever its function byte.
+    #[test]
+    fn handshake_refuses_ota() {
+        let list = Allowlist::new(&[]);
+        for op in prime_proto::ota::REQUESTS {
+            for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                for enc in [true, false] {
+                    assert!(
+                        list.check(&Frame::request(f, op, vec![], enc)).is_err(),
+                        "{op:04X} fn {f:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn extra_entries() {
         static EXTRA: [Entry; 1] = [Entry {
