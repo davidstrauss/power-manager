@@ -14,6 +14,7 @@ use crate::model::{
     NearbyCharger, SettingSync, Source, StartPage, Syncs, ThisComputer, SETTING_GRACE,
 };
 use crate::store::{AccountSummary, AppState};
+use crate::this_computer::{self, Placement};
 use crate::travel::{self, Phase, TravelConfig, TravelLimits, TravelView};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -120,6 +121,13 @@ const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How long a travel-mode amount must rest before it is sent.
 const TRAVEL_DEBOUNCE: Duration = Duration::from_millis(800);
 
+/// Seconds since 1970, for "checked … ago".
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// How often the history summary (visible and spoken) is refreshed: rarely
 /// enough not to flood a screen reader.
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
@@ -158,6 +166,8 @@ mod imp {
         pub reconnect_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub pair_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub this_computer_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub total_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -234,6 +244,8 @@ mod imp {
         pub was_live: Cell<bool>,
         pub status: RefCell<Option<Status>>,
         pub this_computer: Cell<Option<ThisComputer>>,
+        /// What is known about this computer's port on the open charger.
+        pub placement: Cell<Placement>,
         /// Write-then-confirm state of every setting control.
         pub syncs: RefCell<Syncs>,
         pub debounce: RefCell<Option<glib::SourceId>>,
@@ -889,7 +901,12 @@ impl Window {
         let airplane = gio::ActionEntry::builder("airplane-networks")
             .activate(|w: &Self, _, _| w.show_airplane_networks())
             .build();
-        self.add_action_entries([sign_in, sign_out, guest, refresh, reconnect, pair, airplane]);
+        let check = gio::ActionEntry::builder("check-this-computer")
+            .activate(|w: &Self, _, _| w.send(Cmd::CheckThisComputer))
+            .build();
+        self.add_action_entries([
+            sign_in, sign_out, guest, refresh, reconnect, pair, airplane, check,
+        ]);
     }
 
     fn set_action_enabled(&self, name: &str, on: bool) {
@@ -1247,6 +1264,7 @@ impl Window {
             .set_subtitle(e.serial.as_deref().unwrap_or("—"));
         imp.identity.set(Some(e.identity()));
         imp.this_computer.set(None);
+        imp.placement.set(Placement::Unknown);
         imp.was_live.set(false);
         self.select_history(e.mac.as_deref());
         imp.current.replace(Some(e));
@@ -1392,9 +1410,14 @@ impl Window {
                 imp.history_chart.data_changed();
                 self.update_history_summary(true);
             }
-            ChargerEvent::ThisComputer(v) => {
-                imp.this_computer.set(v);
-                imp.history_chart.set_labels(history::labels(v));
+            ChargerEvent::ThisComputer(p) => {
+                imp.placement.set(p);
+                // While a new test runs, the port found before stays.
+                if p != Placement::Checking {
+                    imp.this_computer.set(p.port());
+                }
+                imp.history_chart
+                    .set_labels(history::labels(imp.this_computer.get()));
                 self.update_history_summary(true);
                 self.show_status();
             }
@@ -1476,7 +1499,12 @@ impl Window {
     fn show_status(&self) {
         let imp = self.imp();
         let status = imp.status.borrow().clone().unwrap_or_default();
-        let v = charger_view(&status, imp.this_computer.get());
+        let now_unix = now_unix();
+        let v = charger_view(&status, imp.this_computer.get(), now_unix);
+        let p = imp.placement.get();
+        imp.this_computer_row
+            .set_subtitle(&this_computer::placement_text(&p, now_unix).line());
+        self.set_action_enabled("check-this-computer", p != Placement::Checking);
         imp.total_row.set_subtitle(&v.total);
         imp.total_row
             .get()

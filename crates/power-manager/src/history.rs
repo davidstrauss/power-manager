@@ -363,8 +363,7 @@ impl Summary {
     }
 }
 
-/// The series names: "C1", "C1 (This Computer)" or "C1 (Probably This
-/// Computer)", …, then "Total".
+/// The series names: "C1" or "C1 (This Computer)", …, then "Total".
 pub fn labels(this: Option<ThisComputer>) -> [String; SERIES] {
     std::array::from_fn(|i| {
         if i == TOTAL {
@@ -372,8 +371,7 @@ pub fn labels(this: Option<ThisComputer>) -> [String; SERIES] {
         }
         let name = PORT_NAMES[i];
         match this {
-            Some(t) if t.port == i && t.confirmed => format!("{name} (This Computer)"),
-            Some(t) if t.port == i => format!("{name} (Probably This Computer)"),
+            Some(t) if t.port == i => format!("{name} (This Computer)"),
             _ => name.to_string(),
         }
     })
@@ -563,7 +561,9 @@ mod tests {
         assert_eq!(s.span, secs(600));
         let labels = labels(Some(ThisComputer {
             port: 0,
-            confirmed: true,
+            percent: 95,
+            steps_risen: 3,
+            checked_at: 0,
         }));
         assert_eq!(
             s.text(&labels),
@@ -636,9 +636,11 @@ mod tests {
         assert_eq!(labels(None), ["C1", "C2", "C3", "Total"]);
         let l = labels(Some(ThisComputer {
             port: 1,
-            confirmed: false,
+            percent: 85,
+            steps_risen: 3,
+            checked_at: 0,
         }));
-        assert_eq!(l[1], "C2 (Probably This Computer)");
+        assert_eq!(l[1], "C2 (This Computer)");
     }
 
     #[test]

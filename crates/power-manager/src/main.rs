@@ -5,6 +5,7 @@ mod backend;
 mod config;
 mod demo;
 mod history;
+mod load_test;
 mod model;
 mod store;
 mod this_computer;

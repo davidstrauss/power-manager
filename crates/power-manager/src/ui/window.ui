@@ -198,7 +198,8 @@
                               <object class="AdwSwitchRow" id="detect_row">
                                 <property name="title">_Detect This Computer's Port</property>
                                 <property name="use-underline">True</property>
-                                <property name="subtitle">Marks the port powering this computer. May briefly load the processor to find it.</property>
+                                <property name="subtitle">Finds the port powering this computer by loading the processor in three short steps, and labels it only on a clear match. Never runs on battery.</property>
+                                <property name="subtitle-lines">0</property>
                                 <property name="active">True</property>
                               </object>
                             </child>
@@ -320,6 +321,29 @@
                                 <child>
                                   <object class="AdwPreferencesGroup">
                                     <property name="title">Charger</property>
+                                    <child>
+                                      <object class="AdwActionRow" id="this_computer_row">
+                                        <property name="title">This Computer's Port</property>
+                                        <property name="subtitle">Not checked yet</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="use-markup">False</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="this_computer_check">
+                                            <property name="label">Check _Again</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                            <property name="action-name">win.check-this-computer</property>
+                                            <property name="tooltip-text">Run the load test again to see which port powers this computer</property>
+                                            <accessibility>
+                                              <property name="label">Check this computer's port again</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
                                     <child>
                                       <object class="AdwActionRow" id="total_row">
                                         <property name="title">Total Power</property>

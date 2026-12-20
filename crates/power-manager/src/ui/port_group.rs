@@ -21,6 +21,8 @@ mod imp {
         pub current_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub power_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub check_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -58,6 +60,10 @@ impl PortGroup {
     pub fn set_view(&self, v: &PortView) {
         let imp = self.imp();
         self.set_title(&v.title);
+        // The "This Computer" match: what it rests on and when it was
+        // measured, with a button to measure again.
+        self.set_description(v.basis.as_deref());
+        imp.check_button.set_visible(v.basis.is_some());
         // Three groups each have an "Output" switch: name the port for
         // screen readers.
         imp.output_row.update_property(&[

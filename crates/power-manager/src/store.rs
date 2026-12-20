@@ -212,11 +212,18 @@ pub struct TravelCharger {
     pub model: Option<String>,
 }
 
-/// A remembered "this computer" port for one charger.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A remembered "this computer" port for one charger: the load test's
+/// result. Entries from older versions (`{"port", "confirmed"}`) load with
+/// no confidence, so they are not trusted and the port is tested again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CachedPort {
     pub port: usize,
-    pub confirmed: bool,
+    /// The test's confidence, in percent.
+    pub percent: u8,
+    pub steps_risen: u8,
+    /// When the test ran, in seconds since 1970.
+    pub checked_at: u64,
 }
 
 /// Travel mode's switch and amounts. It stays on across restarts, so a
@@ -406,13 +413,23 @@ mod tests {
             "AQLDJW1".into(),
             CachedPort {
                 port: 1,
-                confirmed: true,
+                percent: 93,
+                steps_risen: 3,
+                checked_at: 1_700_000_000,
             },
         );
         s.prefs.detect_this_computer = false;
         save_state(&dir, &s).unwrap();
         assert_eq!(load_state(&dir), s);
         assert!(s.is_paired("22:22:22:22:22:22"));
+        // a port remembered by an older version loads without a confidence
+        fs::write(
+            dir.join("state.json"),
+            br#"{"this_computer": {"AQLDJW1": {"port": 2, "confirmed": true}}}"#,
+        )
+        .unwrap();
+        let old = load_state(&dir).this_computer["AQLDJW1"];
+        assert_eq!((old.port, old.percent), (2, 0));
         // unknown or missing fields fall back to defaults
         fs::write(
             dir.join("state.json"),

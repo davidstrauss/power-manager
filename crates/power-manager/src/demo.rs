@@ -12,6 +12,7 @@ use crate::airplane::{self, Matcher};
 use crate::backend::{ChargerEvent, Cmd, Event, EventTx};
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{AccountSummary, AppState};
+use crate::this_computer::Placement;
 use crate::travel::{self, Controller, SavedProfile, TravelLimits, TravelView};
 use prime_proto::a2687::{FirmwareVersion, PortControl, PortReading, Status, PORT_COUNT};
 use prime_proto::settings::{Choice, CustomPower, Orientation, ScreenOffTime, Write};
@@ -100,6 +101,19 @@ const BACKFILL: u64 = 599;
 const TICK: Duration = Duration::from_secs(1);
 /// The port the laptop (this computer) is on.
 const LAPTOP: usize = 0;
+
+/// The laptop's port as a load test two minutes ago found it.
+fn demo_match() -> ThisComputer {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    ThisComputer {
+        port: LAPTOP,
+        percent: 96,
+        steps_risen: 3,
+        checked_at: now.saturating_sub(120),
+    }
+}
 
 /// Start the demo backend thread.
 pub fn spawn(scenario: Scenario) -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
@@ -451,15 +465,14 @@ impl Demo {
             Cmd::SetDetectThisComputer(on) => {
                 self.state.prefs.detect_this_computer = on;
                 self.state_changed();
-                let v = on.then_some(ThisComputer {
-                    port: LAPTOP,
-                    confirmed: true,
+                self.show_placement(if on {
+                    Placement::Port(demo_match())
+                } else {
+                    Placement::Off
                 });
-                if let Some(s) = self.session.as_mut() {
-                    s.this_computer = v;
-                    self.charger(ChargerEvent::ThisComputer(v));
-                }
             }
+            Cmd::CheckThisComputer => self.show_placement(Placement::Port(demo_match())),
+            Cmd::CancelDetection | Cmd::ForgetThisComputer { .. } => {}
             Cmd::SetShowHistory(on) => {
                 self.state.prefs.show_history = on;
                 self.state_changed();
@@ -520,14 +533,12 @@ impl Demo {
             mode: 0,
             ab: USER_PROFILE.to_vec(),
         });
-        let this_computer = self
-            .state
-            .prefs
-            .detect_this_computer
-            .then_some(ThisComputer {
-                port: LAPTOP,
-                confirmed: true,
-            });
+        let placement = if self.state.prefs.detect_this_computer {
+            Placement::Port(demo_match())
+        } else {
+            Placement::Off
+        };
+        let this_computer = placement.port();
         self.session = Some(Session {
             id,
             status,
@@ -540,8 +551,16 @@ impl Demo {
             serial: Some(SERIAL.into()),
         });
         self.backfill();
-        self.charger(ChargerEvent::ThisComputer(this_computer));
+        self.charger(ChargerEvent::ThisComputer(placement));
         self.tick();
+    }
+
+    fn show_placement(&mut self, p: Placement) {
+        if let Some(s) = self.session.as_mut() {
+            s.this_computer = p.port();
+            self.charger(ChargerEvent::ThisComputer(p));
+            self.step_travel();
+        }
     }
 
     fn end_session(&mut self) {

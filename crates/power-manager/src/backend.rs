@@ -3,11 +3,12 @@
 //! touches GTK.
 
 use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
+use crate::load_test::{self, Load, Run, Step};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
 };
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort, TravelCharger};
-use crate::this_computer::{self, Action, Detector, Sample};
+use crate::this_computer::{self, Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
 use anker_cloud::{AnkerClient, ClientInfo, Region};
 use prime_ble::allowlist::Entry;
@@ -21,7 +22,7 @@ use prime_proto::opcodes::{
 };
 use prime_proto::requests::{self, StatusBody};
 use prime_proto::settings::{CustomPower, Write};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -176,11 +177,20 @@ pub enum Cmd {
     /// The user's own airplane networks and the built-in names switched
     /// off, from the airplane network editor.
     SetAirplaneNetworks(UserLists),
-    /// From a session: a confirmed "this computer" port for a charger.
+    /// From a session: the load test matched this port for a charger.
     RememberThisComputer {
         key: String,
         port: CachedPort,
     },
+    /// From a session: this computer runs on battery, so drop the port
+    /// remembered for this charger.
+    ForgetThisComputer {
+        key: String,
+    },
+    /// Run the "this computer" load test now.
+    CheckThisComputer,
+    /// Stop the running load test.
+    CancelDetection,
     /// The window was hidden (closed while running in the background) or
     /// shown again. While hidden, a charger session stays open only until
     /// travel mode has nothing left to write or confirm.
@@ -253,8 +263,8 @@ pub enum ChargerEvent {
         setting: &'static str,
         ok: bool,
     },
-    /// Which port powers this computer (`None`: unknown or none).
-    ThisComputer(Option<ThisComputer>),
+    /// What is known about which port powers this computer.
+    ThisComputer(Placement),
     /// Where travel mode stands on this charger.
     Travel(TravelView),
     /// Travel mode ended and the user's own setup is back (described).
@@ -295,6 +305,10 @@ fn now_secs() -> u32 {
 enum SessCmd {
     Write(Write),
     Detect(bool),
+    /// Run the load test now.
+    Check,
+    /// Stop the load test.
+    Cancel,
     Travel(TravelConfig),
     /// The window is hidden: end the session once travel mode is settled.
     Hidden(bool),
@@ -667,6 +681,21 @@ impl Backend {
                 if self.state.this_computer.get(&key) != Some(&port) {
                     self.state.this_computer.insert(key, port);
                     self.save_state();
+                }
+            }
+            Cmd::ForgetThisComputer { key } => {
+                if self.state.this_computer.remove(&key).is_some() {
+                    self.save_state();
+                }
+            }
+            Cmd::CheckThisComputer => {
+                if let Some(r) = self.open_session() {
+                    let _ = r.tx.send(SessCmd::Check);
+                }
+            }
+            Cmd::CancelDetection => {
+                if let Some(r) = self.open_session() {
+                    let _ = r.tx.send(SessCmd::Cancel);
                 }
             }
             Cmd::SetHidden(hidden) => {
@@ -1060,99 +1089,134 @@ struct Detection {
     detector: Detector,
     key: String,
     cmd: mpsc::UnboundedSender<Cmd>,
-    samples: VecDeque<(std::time::Instant, Sample)>,
-    pulse_started: Option<std::time::Instant>,
-    /// The port last shown as this computer's (confirmed or probable).
+    /// The load test under way (or the last one).
+    run: Option<Run>,
+    /// The processor load while a step is on; dropping it stops it.
+    load: Option<Load>,
+    /// This computer's power source, read with every status.
+    power: PowerState,
+    /// The port last shown as this computer's (kept while a new test runs).
     port: Option<usize>,
 }
 
-/// Samples kept for the pulse baseline and its aftermath.
-const SAMPLE_WINDOW: Duration = Duration::from_secs(20);
+/// Where this computer's power supplies are described.
+const POWER_SUPPLY: &str = "/sys/class/power_supply";
 
 impl Detection {
     fn new(setup: DetectSetup, key: String) -> Self {
         let cached = setup.cache.get(&key).map(|c| ThisComputer {
             port: c.port,
-            confirmed: c.confirmed,
+            percent: c.percent,
+            steps_risen: c.steps_risen,
+            checked_at: c.checked_at,
         });
         Detection {
             detector: Detector::new(setup.enabled, cached),
             key,
             cmd: setup.cmd,
-            samples: VecDeque::new(),
-            pulse_started: None,
+            run: None,
+            load: None,
+            power: PowerState::default(),
             port: None,
         }
     }
 
-    fn apply(&mut self, a: Action, send: &impl Fn(ChargerEvent)) {
+    /// `attempt`: the attempt number a test started now would have.
+    fn apply(&mut self, a: Action, attempt: u8, send: &impl Fn(ChargerEvent)) {
+        let now = std::time::Instant::now();
         match a {
             Action::Nothing => {}
-            Action::Show(v) => {
-                self.port = v.map(|t| t.port);
-                if let Some(t) = v.filter(|t| t.confirmed) {
-                    let _ = self.cmd.send(Cmd::RememberThisComputer {
-                        key: self.key.clone(),
-                        port: CachedPort {
-                            port: t.port,
-                            confirmed: true,
-                        },
-                    });
+            Action::Show(p) => {
+                // Anything else shown ends a test still running.
+                self.load = None;
+                if let Some(r) = self.run.as_mut() {
+                    r.cancel(now);
                 }
-                send(ChargerEvent::ThisComputer(v));
+                self.port = p.port().map(|t| t.port);
+                match p {
+                    Placement::Port(t) => {
+                        let _ = self.cmd.send(Cmd::RememberThisComputer {
+                            key: self.key.clone(),
+                            port: CachedPort {
+                                port: t.port,
+                                percent: t.percent,
+                                steps_risen: t.steps_risen,
+                                checked_at: t.checked_at,
+                            },
+                        });
+                    }
+                    Placement::OnBattery => {
+                        let _ = self.cmd.send(Cmd::ForgetThisComputer {
+                            key: self.key.clone(),
+                        });
+                    }
+                    _ => {}
+                }
+                send(ChargerEvent::ThisComputer(p));
             }
-            Action::Pulse => {
-                this_computer::load_pulse(this_computer::PULSE);
-                self.pulse_started = Some(std::time::Instant::now());
+            Action::Test => {
+                self.run = Some(Run::new(now, attempt));
+                send(ChargerEvent::ThisComputer(Placement::Checking));
             }
         }
     }
 
     fn on_status(&mut self, status: &Status, send: &impl Fn(ChargerEvent)) {
         let now = std::time::Instant::now();
-        self.samples.push_back((now, this_computer::sample(status)));
-        while self
-            .samples
-            .front()
-            .is_some_and(|(t, _)| now.duration_since(*t) > SAMPLE_WINDOW)
-        {
-            self.samples.pop_front();
+        self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
+        if let Some(r) = self.run.as_mut() {
+            r.push(now, load_test::sample(status));
         }
-        let power = this_computer::read_power(Path::new("/sys/class/power_supply"));
-        let a = self.detector.on_status(status, &power, now);
-        self.apply(a, send);
+        let a = self.detector.on_status(status, &self.power, now);
+        self.apply(a, 1, send);
     }
 
-    /// Finish a pulse once its aftermath has been seen.
+    /// Move the load test on: steps on and off, and the result.
     fn tick(&mut self, send: &impl Fn(ChargerEvent)) {
-        let Some(start) = self.pulse_started else {
+        let Some(run) = self.run.as_mut() else {
             return;
         };
         let now = std::time::Instant::now();
-        if now.duration_since(start) < this_computer::PULSE + this_computer::SETTLE {
-            return;
+        match run.tick(now) {
+            None => {}
+            Some(Step::LoadOn) => self.load = Some(Load::start()),
+            Some(Step::LoadOff) => self.load = None,
+            Some(Step::Finished(outcome)) => {
+                self.load = None;
+                let scores = run.scores();
+                let next = run.attempt() + 1;
+                let a = self
+                    .detector
+                    .on_result(outcome, &scores, now, u64::from(now_secs()));
+                self.apply(a, next, send);
+            }
         }
-        self.pulse_started = None;
-        let rel: Vec<(f64, Sample)> = self
-            .samples
-            .iter()
-            .map(|(t, s)| {
-                let secs = if *t >= start {
-                    t.duration_since(start).as_secs_f64()
-                } else {
-                    -start.duration_since(*t).as_secs_f64()
-                };
-                (secs, *s)
-            })
-            .collect();
-        let c = this_computer::correlate(&rel, this_computer::PULSE.as_secs_f64());
-        let a = self.detector.on_pulse(c, now);
-        self.apply(a, send);
+    }
+
+    /// The user asked for a test now.
+    fn check(&mut self, send: &impl Fn(ChargerEvent)) {
+        self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
+        let a = self
+            .detector
+            .check_now(&self.power, std::time::Instant::now());
+        self.apply(a, 1, send);
+    }
+
+    /// The user cancelled the test: the load stops at once.
+    fn cancel(&mut self, send: &impl Fn(ChargerEvent)) {
+        self.load = None;
+        let a = self.detector.on_cancel();
+        self.apply(a, 1, send);
     }
 
     fn set_enabled(&mut self, on: bool, send: &impl Fn(ChargerEvent)) {
         let a = self.detector.set_enabled(on);
-        self.apply(a, send);
+        self.apply(a, 1, send);
+    }
+
+    /// No test starts while the window is hidden.
+    fn set_visible(&mut self, visible: bool) {
+        self.detector.set_visible(visible);
     }
 }
 
@@ -1231,8 +1295,13 @@ async fn run_session(
                         send_write(&s, link.support, &w, &mut written).await?;
                     }
                     Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
+                    Ok(SessCmd::Check) => detection.check(&send),
+                    Ok(SessCmd::Cancel) => detection.cancel(&send),
                     Ok(SessCmd::Travel(c)) => travel.set_config(c),
-                    Ok(SessCmd::Hidden(h)) => hidden_since = h.then(Instant::now),
+                    Ok(SessCmd::Hidden(h)) => {
+                        hidden_since = h.then(Instant::now);
+                        detection.set_visible(!h);
+                    }
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
                         return Ok(EndReason::Closed)
                     }

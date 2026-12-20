@@ -464,8 +464,11 @@ impl ConnState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortView {
     pub name: &'static str,
-    /// Group title, e.g. "Port C1" or "Port C1 (This Computer)".
+    /// Group title, e.g. "Port C1" or "Port C1 · This Computer · 96% match".
     pub title: String,
+    /// For the "This Computer" port: what the match rests on and when it
+    /// was measured.
+    pub basis: Option<String>,
     pub state: String,
     pub voltage: String,
     pub current: String,
@@ -477,50 +480,57 @@ pub struct PortView {
     pub active: bool,
 }
 
-/// Which port powers this computer, and how sure we are.
+/// The port a load test matched to this computer, with the evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThisComputer {
     pub port: usize,
-    pub confirmed: bool,
+    /// The test's confidence, in percent (at least the label threshold).
+    pub percent: u8,
+    /// Load steps the port rose with.
+    pub steps_risen: u8,
+    /// When the test ran, in seconds since 1970.
+    pub checked_at: u64,
 }
 
 const DASH: &str = "—";
 
-fn port_view(i: usize, p: Option<&PortReading>, this: Option<ThisComputer>) -> PortView {
+fn port_view(
+    i: usize,
+    p: Option<&PortReading>,
+    this: Option<ThisComputer>,
+    now_unix: u64,
+) -> PortView {
     let name = PORT_NAMES[i];
-    let title = match this {
-        Some(t) if t.port == i && t.confirmed => format!("Port {name} (This Computer)"),
-        Some(t) if t.port == i => format!("Port {name} (Probably This Computer)"),
-        _ => format!("Port {name}"),
+    let mine = this.filter(|t| t.port == i);
+    let title = match &mine {
+        Some(t) => format!("Port {name} · {}", crate::this_computer::port_label(t)),
+        None => format!("Port {name}"),
+    };
+    let basis = mine.map(|t| crate::this_computer::port_basis(&t, now_unix));
+    let v = |title: String| PortView {
+        name,
+        title,
+        basis: basis.clone(),
+        state: String::new(),
+        voltage: DASH.into(),
+        current: DASH.into(),
+        power: DASH.into(),
+        voltage_spoken: String::new(),
+        current_spoken: String::new(),
+        power_spoken: String::new(),
+        active: false,
     };
     match p {
-        None => PortView {
-            name,
-            title,
-            state: "Unknown".into(),
-            voltage: DASH.into(),
-            current: DASH.into(),
-            power: DASH.into(),
-            voltage_spoken: "unknown".into(),
-            current_spoken: "unknown".into(),
-            power_spoken: "unknown".into(),
-            active: false,
-        },
+        None => v(title).unknown(),
         Some(p) if !p.active() => PortView {
-            name,
-            title,
             state: "Idle".into(),
-            voltage: DASH.into(),
-            current: DASH.into(),
             power: "0 W".into(),
             voltage_spoken: "none".into(),
             current_spoken: "none".into(),
             power_spoken: "0 watts".into(),
-            active: false,
+            ..v(title)
         },
         Some(p) => PortView {
-            name,
-            title,
             state: "Charging".into(),
             voltage: format!("{:.2} V", p.volts()),
             current: format!("{:.2} A", p.amps()),
@@ -529,7 +539,20 @@ fn port_view(i: usize, p: Option<&PortReading>, this: Option<ThisComputer>) -> P
             current_spoken: format!("{:.2} amps", p.amps()),
             power_spoken: format!("{:.2} watts", p.watts()),
             active: true,
+            ..v(title)
         },
+    }
+}
+
+impl PortView {
+    fn unknown(self) -> PortView {
+        PortView {
+            state: "Unknown".into(),
+            voltage_spoken: "unknown".into(),
+            current_spoken: "unknown".into(),
+            power_spoken: "unknown".into(),
+            ..self
+        }
     }
 }
 
@@ -589,8 +612,8 @@ pub fn settings_view(s: &Status) -> SettingsView {
     }
 }
 
-/// Switching a port off needs a confirmation when it is (probably) the one
-/// powering this computer.
+/// Switching a port off needs a confirmation when the load test matched it
+/// to this computer.
 pub fn port_off_needs_confirmation(port: usize, on: bool, this: Option<ThisComputer>) -> bool {
     !on && this.is_some_and(|t| t.port == port)
 }
@@ -619,7 +642,8 @@ pub struct ChargerView {
     pub settings: SettingsView,
 }
 
-pub fn charger_view(s: &Status, this: Option<ThisComputer>) -> ChargerView {
+/// `now_unix` (seconds since 1970) dates the "This Computer" match.
+pub fn charger_view(s: &Status, this: Option<ThisComputer>, now_unix: u64) -> ChargerView {
     let (total, total_spoken) = match s.total_centiwatts() {
         Some(cw) => {
             let w = f64::from(cw) / 100.0;
@@ -629,7 +653,7 @@ pub fn charger_view(s: &Status, this: Option<ThisComputer>) -> ChargerView {
     };
     ChargerView {
         ports: (0..PORT_NAMES.len())
-            .map(|i| port_view(i, s.ports[i].as_ref(), this))
+            .map(|i| port_view(i, s.ports[i].as_ref(), this, now_unix))
             .collect(),
         total,
         total_spoken,
@@ -977,7 +1001,7 @@ mod tests {
             Some(PortControl::default()),
             None,
         ];
-        let v = charger_view(&s, None).settings;
+        let v = charger_view(&s, None, 0).settings;
         assert_eq!(v.charging_mode.selected, Some(1));
         assert_eq!(v.screen_off.selected, Some(4));
         assert_eq!(v.screen_off.items[4], "12 hours");
@@ -1003,7 +1027,9 @@ mod tests {
     fn this_computer_port_needs_confirmation() {
         let this = Some(ThisComputer {
             port: 1,
-            confirmed: false,
+            percent: 90,
+            steps_risen: 3,
+            checked_at: 0,
         });
         assert!(port_off_needs_confirmation(1, false, this));
         assert!(!port_off_needs_confirmation(1, true, this), "on is safe");
@@ -1037,7 +1063,7 @@ mod tests {
 
     #[test]
     fn status_mapping() {
-        let v = charger_view(&status(), None);
+        let v = charger_view(&status(), None, 0);
         assert_eq!(v.firmware, "v1.6.1.0");
         assert_eq!(v.total, "78.63 W");
         assert_eq!(v.total_spoken, "78.63 watts");
@@ -1053,7 +1079,8 @@ mod tests {
         assert_eq!(v.ports[1].state, "Idle");
         assert_eq!(v.ports[1].power, "0 W");
         assert_eq!(v.ports[2].state, "Unknown");
-        let empty = charger_view(&Status::default(), None);
+        assert_eq!(c1.basis, None);
+        let empty = charger_view(&Status::default(), None, 0);
         assert_eq!(empty.total, "—");
         assert_eq!(empty.firmware, "—");
     }
@@ -1064,19 +1091,19 @@ mod tests {
             &status(),
             Some(ThisComputer {
                 port: 0,
-                confirmed: false,
+                percent: 96,
+                steps_risen: 3,
+                checked_at: 1000,
             }),
+            1150,
         );
-        assert_eq!(v.ports[0].title, "Port C1 (Probably This Computer)");
+        assert_eq!(v.ports[0].title, "Port C1 · This Computer · 96% match");
+        assert_eq!(
+            v.ports[0].basis.as_deref(),
+            Some("Rose with all 3 load steps; checked 2 min ago.")
+        );
         assert_eq!(v.ports[1].title, "Port C2");
-        let v = charger_view(
-            &status(),
-            Some(ThisComputer {
-                port: 0,
-                confirmed: true,
-            }),
-        );
-        assert_eq!(v.ports[0].title, "Port C1 (This Computer)");
+        assert_eq!(v.ports[1].basis, None);
     }
 
     #[test]

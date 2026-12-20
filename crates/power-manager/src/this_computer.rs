@@ -1,33 +1,30 @@
 //! Which charger port powers this computer.
 //!
-//! Passive first: on mains power, if exactly one port is active, or exactly
-//! one port delivers 15 V or more, that port is probably this computer.
-//! Otherwise a short load pulse: every core busy-spins for a moment and the
-//! port whose power rises with it, and falls back after, is this computer.
+//! Nothing is assumed. First, is this computer on external power at all
+//! ([`read_power`]: a mains or USB supply online, or a battery charging, not
+//! charging or full)? On battery it is not on this charger: no port is shown,
+//! no load test runs, and the port remembered for this charger is dropped.
+//! On external power it may still be on another charger, so a port is
+//! labelled only when the load test ([`crate::load_test`]) finds one port
+//! that rose and fell with every load step, at [`LABEL_AT`] confidence or
+//! more. The power source is read with every status (1 Hz), so unplugging
+//! and plugging back in is noticed within a second and checked again.
 //!
-//! The decisions ([`Detector`], [`correlate`], [`passive_guess`]) are pure and
-//! take time as an argument; [`read_power`] reads `/sys/class/power_supply`
-//! and [`load_pulse`] spins the CPU.
+//! [`Detector`] is pure and takes time as an argument.
 
+use crate::load_test::{self, Outcome, PortScore, LABEL_AT, STEPS};
 use crate::model::ThisComputer;
-use prime_proto::a2687::{Status, PORT_COUNT};
+use prime_proto::a2687::{Status, PORT_COUNT, PORT_NAMES};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// How long the processor is loaded.
-pub const PULSE: Duration = Duration::from_millis(2500);
-/// How long to keep watching after the pulse, for the fall.
-pub const SETTLE: Duration = Duration::from_secs(4);
-/// At most one pulse per this long (the immediate retry excepted).
-pub const MIN_PULSE_INTERVAL: Duration = Duration::from_secs(180);
-/// The rise that counts as following the load.
-pub const MIN_RISE_WATTS: f64 = 5.0;
-/// A rise must show within this long of the pulse's start.
-pub const RISE_WITHIN_SECS: f64 = 2.0;
-/// Below this battery percentage, no pulse.
+/// At most one automatic test per this long (a retry and a test the user
+/// asks for excepted).
+pub const MIN_TEST_INTERVAL: Duration = Duration::from_secs(180);
+/// Below this battery percentage, no automatic test.
 pub const LOW_BATTERY: u8 = 20;
-/// Ports at or above this voltage are laptop-class.
-pub const LAPTOP_MILLIVOLTS: u16 = 15_000;
+/// Under this, a best match is not worth naming.
+const WORTH_NAMING: u8 = 10;
 
 /// This computer's power state from sysfs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,18 +32,25 @@ pub struct PowerState {
     /// `Some(true)` when any mains or USB supply reports `online=1`;
     /// `None` when there is no such supply.
     pub ac_online: Option<bool>,
+    /// `Some(true)` when a system battery reports `Charging`, `Not
+    /// charging` or `Full`; `Some(false)` when batteries report only
+    /// `Discharging` (or nothing known); `None` without a battery.
+    pub battery_external: Option<bool>,
     /// Lowest battery capacity in percent, when there is a battery.
     pub battery_percent: Option<u8>,
 }
 
 impl PowerState {
-    pub fn on_mains(&self) -> bool {
-        self.ac_online == Some(true)
+    /// On external power: some supply is online, or a battery says it is
+    /// charging, held (not charging) or full.
+    pub fn on_external(&self) -> bool {
+        self.ac_online == Some(true) || self.battery_external == Some(true)
     }
 
-    /// A load pulse is allowed: on mains, and the battery is not low.
-    pub fn pulse_allowed(&self) -> bool {
-        self.on_mains() && self.battery_percent.is_none_or(|b| b >= LOW_BATTERY)
+    /// An automatic test is allowed: on external power, and the battery is
+    /// not low.
+    pub fn test_allowed(&self) -> bool {
+        self.on_external() && self.battery_percent.is_none_or(|b| b >= LOW_BATTERY)
     }
 }
 
@@ -56,11 +60,12 @@ fn read_trim(p: &Path) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-/// Read `dir` (normally `/sys/class/power_supply`).
+/// Read `dir` (normally `/sys/class/power_supply`, which the Flatpak
+/// sandbox can read without extra permissions).
 ///
 /// On some laptops (the ThinkPad T16, for one) the UCSI supply reports a
 /// fixed 5 V / 3 A whatever is negotiated, and the battery's `power_now`
-/// reads 0 when full, so only `online` and `capacity` are used.
+/// reads 0 when full, so only `online`, `status` and `capacity` are used.
 pub fn read_power(dir: &Path) -> PowerState {
     let mut s = PowerState::default();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -80,6 +85,11 @@ pub fn read_power(dir: &Path) -> PowerState {
                 if read_trim(&p.join("scope")).as_deref() == Some("Device") {
                     continue;
                 }
+                let external = matches!(
+                    read_trim(&p.join("status")).as_deref(),
+                    Some("Charging" | "Not charging" | "Full")
+                );
+                s.battery_external = Some(s.battery_external.unwrap_or(false) || external);
                 if let Some(c) = read_trim(&p.join("capacity")).and_then(|c| c.parse::<u8>().ok()) {
                     s.battery_percent = Some(s.battery_percent.map_or(c, |b| b.min(c)));
                 }
@@ -90,80 +100,49 @@ pub fn read_power(dir: &Path) -> PowerState {
     s
 }
 
-/// The passive guess, if any.
-pub fn passive_guess(status: &Status, power: &PowerState) -> Option<usize> {
-    if !power.on_mains() {
-        return None;
-    }
-    let active: Vec<usize> = (0..PORT_COUNT)
-        .filter(|&i| status.ports[i].is_some_and(|p| p.active()))
-        .collect();
-    if active.len() == 1 {
-        return Some(active[0]);
-    }
-    let high: Vec<usize> = active
-        .iter()
-        .copied()
-        .filter(|&i| status.ports[i].is_some_and(|p| p.millivolts >= LAPTOP_MILLIVOLTS))
-        .collect();
-    (high.len() == 1).then(|| high[0])
-}
-
-/// Per-port power in watts at one moment.
-pub type Sample = [Option<f64>; PORT_COUNT];
-
-pub fn sample(status: &Status) -> Sample {
-    std::array::from_fn(|i| status.ports[i].map(|p| p.watts()))
-}
-
+/// Why no port is labelled although this computer is on external power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Correlation {
-    Port(usize),
-    /// More than one port followed the load, or one rose and did not fall.
-    Ambiguous,
-    /// No port followed the load.
-    NoMatch,
+pub enum Miss {
+    /// No port changed with the load.
+    NoChange,
+    /// The best port scored under the threshold.
+    Weak { port: usize, percent: u8 },
+    /// Two ports changed with the load.
+    Several(usize, usize),
+    /// The user cancelled the test.
+    Cancelled,
+    /// The battery is too low for an automatic test.
+    LowBattery,
+    /// Not tested yet (the rate limit, or the window is hidden).
+    NotYet,
 }
 
-fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
-    let (n, sum) = v.fold((0u32, 0.0), |(n, s), x| (n + 1, s + x));
-    (n > 0).then(|| sum / f64::from(n))
+/// What is known about this computer and this charger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Placement {
+    /// No reading yet.
+    #[default]
+    Unknown,
+    /// Detection is switched off.
+    Off,
+    /// A load test is running.
+    Checking,
+    /// This computer runs on battery, so it is not on this charger.
+    OnBattery,
+    /// On external power, but no port of this charger delivers any.
+    NoPortInUse,
+    /// On external power; no port could be labelled.
+    NotDetected(Miss),
+    /// The load test matched this port.
+    Port(ThisComputer),
 }
 
-/// Correlate per-port power with a load pulse. `samples` are `(seconds
-/// relative to the pulse's start, power)`; the pulse lasted `pulse_secs`.
-///
-/// A port follows the load when, against its mean in the 3 s before the
-/// pulse, it rises by [`MIN_RISE_WATTS`] within [`RISE_WITHIN_SECS`] of the
-/// start, and after the pulse (from 0.5 s past its end) falls back by at
-/// least half of that rise.
-pub fn correlate(samples: &[(f64, Sample)], pulse_secs: f64) -> Correlation {
-    let mut followed = Vec::new();
-    let mut rose_only = false;
-    for port in 0..PORT_COUNT {
-        let at = |lo: f64, hi: f64| {
-            samples
-                .iter()
-                .filter(move |(t, _)| *t >= lo && *t < hi)
-                .filter_map(move |(_, s)| s[port])
-        };
-        let Some(base) = mean(at(-3.0, 0.0)) else {
-            continue;
-        };
-        let peak = at(0.0, RISE_WITHIN_SECS + 1e-9).fold(f64::NEG_INFINITY, f64::max);
-        let rise = peak - base;
-        if rise < MIN_RISE_WATTS {
-            continue;
+impl Placement {
+    pub fn port(&self) -> Option<ThisComputer> {
+        match self {
+            Placement::Port(t) => Some(*t),
+            _ => None,
         }
-        match mean(at(pulse_secs + 0.5, f64::INFINITY)) {
-            Some(after) if after <= base + rise / 2.0 => followed.push(port),
-            _ => rose_only = true,
-        }
-    }
-    match (followed.as_slice(), rose_only) {
-        ([p], false) => Correlation::Port(*p),
-        ([], false) => Correlation::NoMatch,
-        _ => Correlation::Ambiguous,
     }
 }
 
@@ -171,50 +150,57 @@ pub fn correlate(samples: &[(f64, Sample)], pulse_secs: f64) -> Correlation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Nothing,
-    /// Show this (and remember it when confirmed or cleared).
-    Show(Option<ThisComputer>),
-    /// Run a load pulse and report it with [`Detector::on_pulse`].
-    Pulse,
+    /// Show this. `OnBattery` also forgets the port remembered for this
+    /// charger; a `Port` is remembered.
+    Show(Placement),
+    /// Start a load test and report it with [`Detector::on_result`].
+    Test,
 }
 
-/// Decides when to guess, when to pulse and what to show, for one charger.
+/// Decides when to test and what to show, for one charger.
 #[derive(Debug)]
 pub struct Detector {
     enabled: bool,
-    /// From an earlier session; trusted on the first status if its port is
-    /// active.
+    /// The window is shown: tests run only then.
+    visible: bool,
+    /// From an earlier test, trusted while its port stays in use and this
+    /// computer stays on external power.
     cached: Option<ThisComputer>,
-    shown: Option<ThisComputer>,
+    shown: Placement,
     last_active: Option<[bool; PORT_COUNT]>,
-    last_mains: Option<bool>,
-    last_pulse: Option<Instant>,
-    pulsing: bool,
+    last_external: Option<bool>,
+    last_test: Option<Instant>,
+    testing: bool,
     retried: bool,
-    /// A recheck is due but was held back by the pulse rate limit.
+    /// A test is due but was held back.
     pending: bool,
+    /// The user cancelled a test: no automatic one until they ask.
+    cancelled: bool,
 }
 
 impl Detector {
     pub fn new(enabled: bool, cached: Option<ThisComputer>) -> Self {
         Detector {
             enabled,
-            cached,
-            shown: None,
+            visible: true,
+            cached: cached.filter(|c| c.percent >= label_percent()),
+            shown: Placement::Unknown,
             last_active: None,
-            last_mains: None,
-            last_pulse: None,
-            pulsing: false,
+            last_external: None,
+            last_test: None,
+            testing: false,
             retried: false,
             pending: false,
+            cancelled: false,
         }
     }
 
     #[cfg(test)]
-    pub fn shown(&self) -> Option<ThisComputer> {
+    pub fn shown(&self) -> Placement {
         self.shown
     }
 
-    fn show(&mut self, v: Option<ThisComputer>) -> Action {
+    fn show(&mut self, v: Placement) -> Action {
         if self.shown == v {
             Action::Nothing
         } else {
@@ -223,118 +209,279 @@ impl Detector {
         }
     }
 
-    fn may_pulse(&self, now: Instant) -> bool {
-        self.last_pulse
-            .is_none_or(|t| now.duration_since(t) >= MIN_PULSE_INTERVAL)
+    fn may_test(&self, now: Instant) -> bool {
+        self.last_test
+            .is_none_or(|t| now.duration_since(t) >= MIN_TEST_INTERVAL)
     }
 
+    fn start(&mut self, now: Instant) -> Action {
+        self.testing = true;
+        self.retried = false;
+        self.pending = false;
+        self.last_test = Some(now);
+        self.shown = Placement::Checking;
+        Action::Test
+    }
+
+    /// Switch automatic detection on or off. Switching it off ends a
+    /// running test (the session stops the load when it sees `Off`).
     pub fn set_enabled(&mut self, on: bool) -> Action {
         self.enabled = on;
-        // Recheck from scratch on the next status.
+        self.testing = false;
+        // Look again from scratch on the next status.
         self.last_active = None;
         if on {
+            self.cancelled = false;
             Action::Nothing
         } else {
-            self.show(None)
+            self.show(Placement::Off)
         }
+    }
+
+    /// The window was shown or hidden. No test starts while it is hidden.
+    pub fn set_visible(&mut self, visible: bool) {
+        if visible && !self.visible {
+            self.last_active = None;
+        }
+        self.visible = visible;
     }
 
     /// A new status arrived.
     pub fn on_status(&mut self, status: &Status, power: &PowerState, now: Instant) -> Action {
-        if !self.enabled || self.pulsing {
-            return Action::Nothing;
+        if self.testing {
+            if power.on_external() {
+                return Action::Nothing;
+            }
+            // Unplugged during the test: it ends, and nothing is labelled.
+            self.testing = false;
         }
         let active: [bool; PORT_COUNT] =
             std::array::from_fn(|i| status.ports[i].is_some_and(|p| p.active()));
-        let mains = power.on_mains();
-        let first = self.last_active.is_none();
-        let changed = self.last_active != Some(active) || self.last_mains != Some(mains);
+        let external = power.on_external();
+        let changed = self.last_active != Some(active) || self.last_external != Some(external);
+        let replugged = self.last_external == Some(false) && external;
         self.last_active = Some(active);
-        self.last_mains = Some(mains);
-        if !mains {
+        self.last_external = Some(external);
+        if !external {
             self.pending = false;
-            return self.show(None);
+            self.cached = None;
+            return self.show(Placement::OnBattery);
         }
-        if !changed && !(self.pending && self.may_pulse(now)) {
+        if !changed && !(self.pending && self.may_test(now)) {
             return Action::Nothing;
         }
         self.pending = false;
-        if first {
-            if let Some(c) = self.cached.filter(|c| c.confirmed && active[c.port]) {
-                return self.show(Some(c));
-            }
-        }
-        if let Some(p) = passive_guess(status, power) {
-            // Keep a confirmed result for the same port.
-            let confirmed = self.shown.is_some_and(|s| s.port == p && s.confirmed)
-                || self.cached.is_some_and(|c| c.port == p && c.confirmed);
-            return self.show(Some(ThisComputer { port: p, confirmed }));
-        }
         if !active.iter().any(|&a| a) {
-            return self.show(None);
+            return self.show(Placement::NoPortInUse);
         }
-        if power.pulse_allowed() {
-            if self.may_pulse(now) {
-                self.pulsing = true;
-                self.retried = false;
-                self.last_pulse = Some(now);
-                return Action::Pulse;
+        // A port the test matched stays while it is in use.
+        if let Placement::Port(t) = self.shown {
+            if active[t.port] && !replugged {
+                return Action::Nothing;
             }
-            self.pending = true;
         }
-        // Keep what is shown while its port is still active.
-        let keep = self.shown.filter(|s| active[s.port]);
-        self.show(keep)
+        if let Some(c) = self.cached.filter(|c| active[c.port]) {
+            return self.show(Placement::Port(c));
+        }
+        if !self.enabled {
+            return self.show(Placement::Off);
+        }
+        if self.cancelled {
+            return self.show(Placement::NotDetected(Miss::Cancelled));
+        }
+        if !power.test_allowed() {
+            return self.show(Placement::NotDetected(Miss::LowBattery));
+        }
+        if self.visible && self.may_test(now) {
+            return self.start(now);
+        }
+        self.pending = true;
+        self.show(Placement::NotDetected(Miss::NotYet))
     }
 
-    /// A pulse finished with this result.
-    pub fn on_pulse(&mut self, c: Correlation, now: Instant) -> Action {
-        self.pulsing = false;
-        match c {
-            Correlation::Port(p) => {
-                let v = ThisComputer {
-                    port: p,
-                    confirmed: true,
-                };
-                self.cached = Some(v);
-                self.show(Some(v))
-            }
-            Correlation::Ambiguous if !self.retried => {
-                self.retried = true;
-                self.pulsing = true;
-                self.last_pulse = Some(now);
-                Action::Pulse
-            }
-            Correlation::Ambiguous | Correlation::NoMatch => self.show(None),
+    /// The user asked for a test now.
+    pub fn check_now(&mut self, power: &PowerState, now: Instant) -> Action {
+        if self.testing {
+            return Action::Nothing;
         }
+        if !power.on_external() {
+            self.cached = None;
+            return self.show(Placement::OnBattery);
+        }
+        self.cancelled = false;
+        self.start(now)
+    }
+
+    /// A test finished. `now_unix`: seconds since 1970, for "checked …
+    /// ago".
+    pub fn on_result(
+        &mut self,
+        outcome: Outcome,
+        scores: &[PortScore; PORT_COUNT],
+        now: Instant,
+        now_unix: u64,
+    ) -> Action {
+        self.testing = false;
+        match outcome {
+            Outcome::Port(p) => {
+                let t = ThisComputer {
+                    port: p,
+                    percent: scores[p].percent(),
+                    steps_risen: scores[p].steps_risen as u8,
+                    checked_at: now_unix,
+                };
+                self.cached = Some(t);
+                self.show(Placement::Port(t))
+            }
+            Outcome::Several(..) if !self.retried => {
+                self.retried = true;
+                self.testing = true;
+                self.last_test = Some(now);
+                self.shown = Placement::Checking;
+                Action::Test
+            }
+            Outcome::Several(a, b) => {
+                self.cached = None;
+                self.show(Placement::NotDetected(Miss::Several(a, b)))
+            }
+            Outcome::NoMatch(best) => {
+                self.cached = None;
+                let miss = match best.map(|p| (p, scores[p].percent())) {
+                    Some((port, percent)) if percent >= WORTH_NAMING => {
+                        Miss::Weak { port, percent }
+                    }
+                    _ => Miss::NoChange,
+                };
+                self.show(Placement::NotDetected(miss))
+            }
+        }
+    }
+
+    /// The user cancelled the test.
+    pub fn on_cancel(&mut self) -> Action {
+        if !self.testing {
+            return Action::Nothing;
+        }
+        self.testing = false;
+        self.cancelled = true;
+        self.show(Placement::NotDetected(Miss::Cancelled))
     }
 }
 
-/// Busy-spin every core for `dur` on plain threads. Returns at once.
-pub fn load_pulse(dur: Duration) {
-    let n = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let end = Instant::now() + dur;
-    for _ in 0..n {
-        let _ = std::thread::Builder::new()
-            .name("load-pulse".into())
-            .spawn(move || {
-                let mut x = 1u64;
-                while Instant::now() < end {
-                    for _ in 0..20_000 {
-                        x = std::hint::black_box(
-                            x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
-                        );
-                    }
-                }
-            });
+/// [`LABEL_AT`] in whole percent.
+pub fn label_percent() -> u8 {
+    (LABEL_AT * 100.0).round() as u8
+}
+
+/// "just now", "4 min ago", "2 h ago", "3 days ago".
+pub fn ago_text(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        86_400..=172_799 => "1 day ago".into(),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// "This Computer · 96% match".
+pub fn port_label(t: &ThisComputer) -> String {
+    format!("This Computer · {}% match", t.percent)
+}
+
+/// "Rose with all 3 load steps; checked 2 min ago."
+pub fn port_basis(t: &ThisComputer, now_unix: u64) -> String {
+    let steps = load_test::steps_text(usize::from(t.steps_risen));
+    let mut s = steps[..1].to_uppercase() + &steps[1..];
+    s.push_str(&format!(
+        "; checked {}.",
+        ago_text(now_unix.saturating_sub(t.checked_at))
+    ));
+    s
+}
+
+/// Why nothing is labelled, as a sentence.
+pub fn miss_text(m: &Miss) -> String {
+    match *m {
+        Miss::NoChange => "No port changed with the load. If this computer already draws all the \
+                           power its port offers, extra load doesn't show at the charger."
+            .into(),
+        Miss::Weak { port, percent } => {
+            format!(
+                "Best match {}, {percent}%: too weak to tell.",
+                PORT_NAMES[port]
+            )
+        }
+        Miss::Several(a, b) => format!(
+            "{} and {} both changed with the load, so it can't tell which is this computer.",
+            PORT_NAMES[a.min(b)],
+            PORT_NAMES[a.max(b)]
+        ),
+        Miss::Cancelled => "The check was cancelled.".into(),
+        Miss::LowBattery => {
+            format!("The battery is below {LOW_BATTERY}%, so the check waits.")
+        }
+        Miss::NotYet => "Not checked yet.".into(),
+    }
+}
+
+/// A title and a sentence for what is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementText {
+    pub title: String,
+    pub detail: String,
+}
+
+impl PlacementText {
+    /// Both as one line: "Not detected. Best match C2, 41%: too weak to
+    /// tell."
+    pub fn line(&self) -> String {
+        let sep = if self.title.ends_with('…') {
+            " "
+        } else {
+            ". "
+        };
+        format!("{}{sep}{}", self.title, self.detail)
+    }
+}
+
+pub fn placement_text(p: &Placement, now_unix: u64) -> PlacementText {
+    let t = |title: &str, detail: String| PlacementText {
+        title: title.into(),
+        detail,
+    };
+    let not_here = "This computer isn't plugged into this charger";
+    match p {
+        Placement::Unknown => t(
+            "Not checked yet",
+            "Waiting for the charger's readings.".into(),
+        ),
+        Placement::Off => t(
+            "Detection is off",
+            "“Detect This Computer's Port” is off in Preferences. Check Again runs it once.".into(),
+        ),
+        Placement::Checking => t(
+            "Checking…",
+            format!("Loading the processor in {STEPS} short steps to see which port follows."),
+        ),
+        Placement::OnBattery => t(not_here, "It is running on battery.".into()),
+        Placement::NoPortInUse => t(
+            not_here,
+            "No port on the charger is delivering power.".into(),
+        ),
+        Placement::NotDetected(m) => t("Not detected", miss_text(m)),
+        Placement::Port(c) => PlacementText {
+            title: format!("{} · {}% match", PORT_NAMES[c.port], c.percent),
+            detail: port_basis(c, now_unix),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load_test::tests::{noise, planned, trace};
+    use crate::load_test::{decide, score};
     use prime_proto::a2687::PortReading;
 
     fn port(mv: u16, w: f64) -> Option<PortReading> {
@@ -359,198 +506,304 @@ mod tests {
 
     const MAINS: PowerState = PowerState {
         ac_online: Some(true),
+        battery_external: Some(true),
+        battery_percent: Some(80),
+    };
+    const BATTERY: PowerState = PowerState {
+        ac_online: Some(false),
+        battery_external: Some(false),
         battery_percent: Some(80),
     };
 
+    fn found(port: usize) -> ThisComputer {
+        ThisComputer {
+            port,
+            percent: 95,
+            steps_risen: 3,
+            checked_at: 1000,
+        }
+    }
+
+    /// Run a whole test through the detector on traced readings.
+    fn test_with(d: &mut Detector, f: impl Fn(usize, f64, usize) -> Option<f64>) -> Action {
+        let s = score(&trace(f), &planned());
+        d.on_result(decide(&s), &s, Instant::now(), 2000)
+    }
+
     #[test]
-    fn passive() {
-        let s = status([(0, 0.0), (20000, 40.0), (0, 0.0)]);
-        assert_eq!(passive_guess(&s, &MAINS), Some(1));
-        let s = status([(5000, 5.0), (20000, 40.0), (9000, 10.0)]);
-        assert_eq!(passive_guess(&s, &MAINS), Some(1), "only one at 15 V+");
-        let s = status([(20000, 30.0), (20000, 40.0), (0, 0.0)]);
-        assert_eq!(passive_guess(&s, &MAINS), None);
-        let battery = PowerState {
-            ac_online: Some(false),
-            battery_percent: Some(80),
+    fn power_rules() {
+        assert!(MAINS.on_external() && MAINS.test_allowed());
+        assert!(!BATTERY.on_external() && !BATTERY.test_allowed());
+        let low = PowerState {
+            battery_percent: Some(10),
+            ..MAINS
         };
-        let s = status([(0, 0.0), (20000, 40.0), (0, 0.0)]);
-        assert_eq!(passive_guess(&s, &battery), None);
-        assert_eq!(passive_guess(&s, &PowerState::default()), None);
+        assert!(low.on_external() && !low.test_allowed());
+        // A charging battery is enough, without any supply reporting.
+        let charging = PowerState {
+            ac_online: None,
+            battery_external: Some(true),
+            battery_percent: Some(50),
+        };
+        assert!(charging.on_external());
+        assert!(!PowerState::default().on_external(), "nothing known");
     }
 
+    /// On battery: no port, no test, and the remembered port is dropped,
+    /// even with ports busy and a cached port.
     #[test]
-    fn pulse_rules() {
-        assert!(MAINS.pulse_allowed());
-        assert!(!PowerState {
-            ac_online: Some(true),
-            battery_percent: Some(10)
-        }
-        .pulse_allowed());
-        assert!(PowerState {
-            ac_online: Some(true),
-            battery_percent: None
-        }
-        .pulse_allowed());
-        assert!(!PowerState {
-            ac_online: Some(false),
-            battery_percent: Some(90)
-        }
-        .pulse_allowed());
+    fn on_battery() {
+        let t0 = Instant::now();
+        let busy = status([(20000, 60.0), (9000, 18.0), (0, 0.0)]);
+        let mut d = Detector::new(true, Some(found(0)));
+        assert_eq!(
+            d.on_status(&busy, &BATTERY, t0),
+            Action::Show(Placement::OnBattery)
+        );
+        assert_eq!(d.on_status(&busy, &BATTERY, t0), Action::Nothing);
+        // Back on mains: the cached port is gone, so it tests again.
+        assert_eq!(d.on_status(&busy, &MAINS, t0), Action::Test);
+        // Unplugged during the test: it ends with nothing labelled.
+        assert_eq!(
+            d.on_status(&busy, &BATTERY, t0),
+            Action::Show(Placement::OnBattery)
+        );
+        // The user's check on battery says the same and runs nothing.
+        let mut d = Detector::new(true, None);
+        assert_eq!(
+            d.check_now(&BATTERY, t0),
+            Action::Show(Placement::OnBattery)
+        );
+        // Detection switched off still never labels a port on battery.
+        let mut d = Detector::new(false, Some(found(0)));
+        assert_eq!(
+            d.on_status(&busy, &BATTERY, t0),
+            Action::Show(Placement::OnBattery)
+        );
     }
 
-    /// 1 Hz samples from -3 s to +7 s; `f(port, t)` gives the power.
-    fn trace(f: impl Fn(usize, f64) -> Option<f64>) -> Vec<(f64, Sample)> {
-        (-3..=7)
-            .map(|t| {
-                let t = f64::from(t) + 0.2;
-                (t, std::array::from_fn(|p| f(p, t)))
+    /// On mains, nothing in use, or nothing following the load: nothing
+    /// is labelled, and no single busy port is ever guessed.
+    #[test]
+    fn on_mains_without_a_match() {
+        let t0 = Instant::now();
+        let idle = status([(0, 0.0), (0, 0.0), (0, 0.0)]);
+        let mut d = Detector::new(true, None);
+        assert_eq!(
+            d.on_status(&idle, &MAINS, t0),
+            Action::Show(Placement::NoPortInUse)
+        );
+        // One busy port (a phone) on a computer charging elsewhere.
+        let one = status([(0, 0.0), (9000, 18.0), (0, 0.0)]);
+        assert_eq!(d.on_status(&one, &MAINS, t0), Action::Test);
+        assert_eq!(d.shown(), Placement::Checking);
+        assert_eq!(d.on_status(&one, &MAINS, t0), Action::Nothing, "testing");
+        let a = test_with(&mut d, |p, _, i| {
+            Some(if p == 1 {
+                18.0 + 0.3 * noise(11, i)
+            } else {
+                0.0
             })
-            .collect()
+        });
+        assert_eq!(a, Action::Show(Placement::NotDetected(Miss::NoChange)));
+        // A port that follows weakly is named, with its score.
+        let mut d = Detector::new(true, None);
+        d.on_status(&one, &MAINS, t0);
+        let a = test_with(&mut d, |p, x, _| {
+            Some(if p == 1 { 18.0 + 3.5 * x } else { 0.0 })
+        });
+        let Action::Show(Placement::NotDetected(Miss::Weak { port: 1, percent })) = a else {
+            panic!("{a:?}");
+        };
+        assert!((10..80).contains(&percent), "{percent}");
     }
 
+    /// Two ports following the load: one retry, then "not detected".
     #[test]
-    fn correlation() {
-        let pulse = PULSE.as_secs_f64();
-        // C2 follows the load; C1 is steady.
-        let s = trace(|p, t| {
+    fn two_ports_changing() {
+        let t0 = Instant::now();
+        let two = status([(20000, 40.0), (15000, 30.0), (0, 0.0)]);
+        let mut d = Detector::new(true, None);
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
+        let both = |p: usize, x: f64, i: usize| {
             Some(match p {
-                0 => 30.0,
-                1 if (0.0..pulse).contains(&t) => 60.0,
-                1 => 35.0,
+                0 => 40.0 + 7.0 * x + 0.2 * noise(12, i),
+                1 => 30.0 + 7.0 * x + 0.2 * noise(13, i),
+                _ => 0.0,
+            })
+        };
+        assert_eq!(test_with(&mut d, both), Action::Test, "one retry");
+        assert_eq!(
+            test_with(&mut d, both),
+            Action::Show(Placement::NotDetected(Miss::Several(0, 1)))
+        );
+    }
+
+    /// One port clearly matching is labelled with its confidence, kept
+    /// while in use, and remembered for the next session.
+    #[test]
+    fn one_port_clearly_matching() {
+        let t0 = Instant::now();
+        let two = status([(20000, 50.0), (9000, 18.0), (0, 0.0)]);
+        let mut d = Detector::new(true, None);
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
+        let a = test_with(&mut d, |p, x, i| {
+            Some(match p {
+                0 => 50.0 + 9.0 * x + 0.3 * noise(14, i),
+                1 => 18.0 + 0.2 * noise(15, i),
                 _ => 0.0,
             })
         });
-        assert_eq!(correlate(&s, pulse), Correlation::Port(1));
-        // Both rise and fall: ambiguous.
-        let s = trace(|p, t| {
-            Some(if p < 2 && (0.0..pulse).contains(&t) {
-                50.0
-            } else {
-                20.0
-            })
-        });
-        assert_eq!(correlate(&s, pulse), Correlation::Ambiguous);
-        // A rise that stays (something else plugged in): ambiguous.
-        let s = trace(|p, t| Some(if p == 0 && t > 0.0 { 50.0 } else { 20.0 }));
-        assert_eq!(correlate(&s, pulse), Correlation::Ambiguous);
-        // Too small a rise: no match.
-        let s = trace(|p, t| {
-            Some(if p == 0 && (0.0..pulse).contains(&t) {
-                23.0
-            } else {
-                20.0
-            })
-        });
-        assert_eq!(correlate(&s, pulse), Correlation::NoMatch);
-        // A rise only after 2 s does not count.
-        let s = trace(|p, t| {
-            Some(if p == 0 && (2.1..pulse + 0.4).contains(&t) {
-                60.0
-            } else {
-                20.0
-            })
-        });
-        assert_eq!(correlate(&s, pulse), Correlation::NoMatch);
-        // Ports without data are skipped.
-        let s = trace(|p, t| {
-            (p == 2).then_some(if (0.0..pulse).contains(&t) {
-                45.0
-            } else {
-                15.0
-            })
-        });
-        assert_eq!(correlate(&s, pulse), Correlation::Port(2));
-        assert_eq!(correlate(&[], pulse), Correlation::NoMatch);
+        let Action::Show(Placement::Port(t)) = a else {
+            panic!("{a:?}")
+        };
+        assert_eq!((t.port, t.steps_risen, t.checked_at), (0, 3, 2000));
+        assert!(t.percent >= 90, "{t:?}");
+        // A phone plugged into C3 changes nothing.
+        let three = status([(20000, 50.0), (9000, 18.0), (5000, 10.0)]);
+        assert_eq!(d.on_status(&three, &MAINS, t0), Action::Nothing);
+        // Unplugged and plugged back in: dropped, then tested again.
+        assert_eq!(
+            d.on_status(&three, &BATTERY, t0),
+            Action::Show(Placement::OnBattery)
+        );
+        let later = t0 + MIN_TEST_INTERVAL;
+        assert_eq!(d.on_status(&three, &MAINS, later), Action::Test);
+
+        // A remembered port is trusted at connect while it is in use ...
+        let mut d = Detector::new(true, Some(found(0)));
+        assert_eq!(
+            d.on_status(&two, &MAINS, t0),
+            Action::Show(Placement::Port(found(0)))
+        );
+        // ... and tested again when its port goes idle.
+        let moved = status([(0, 0.0), (20000, 50.0), (0, 0.0)]);
+        assert_eq!(d.on_status(&moved, &MAINS, t0), Action::Test);
+        // A remembered port below the threshold (or from an older version)
+        // is not trusted.
+        let weak = ThisComputer {
+            percent: 40,
+            ..found(0)
+        };
+        let mut d = Detector::new(true, Some(weak));
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
     }
 
     #[test]
-    fn detector_passive_and_cache() {
+    fn limits_cancel_and_visibility() {
         let t0 = Instant::now();
-        let one = status([(0, 0.0), (20000, 40.0), (0, 0.0)]);
+        let two = status([(20000, 30.0), (20000, 40.0), (0, 0.0)]);
+        let three = status([(20000, 30.0), (20000, 40.0), (20000, 20.0)]);
         let mut d = Detector::new(true, None);
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
         assert_eq!(
-            d.on_status(&one, &MAINS, t0),
-            Action::Show(Some(ThisComputer {
-                port: 1,
-                confirmed: false
-            }))
+            d.on_cancel(),
+            Action::Show(Placement::NotDetected(Miss::Cancelled))
         );
-        // nothing changed: nothing to do
-        assert_eq!(d.on_status(&one, &MAINS, t0), Action::Nothing);
-        // unplugged from mains: cleared
-        let battery = PowerState {
-            ac_online: Some(false),
+        assert_eq!(d.on_cancel(), Action::Nothing);
+        // No automatic test after a cancel, even past the interval ...
+        let later = t0 + MIN_TEST_INTERVAL * 2;
+        assert_eq!(d.on_status(&three, &MAINS, later), Action::Nothing);
+        // ... until the user asks.
+        assert_eq!(d.check_now(&MAINS, later), Action::Test);
+        assert_eq!(
+            d.check_now(&MAINS, later),
+            Action::Nothing,
+            "already testing"
+        );
+        let s = [PortScore::default(); 3];
+        d.on_result(Outcome::NoMatch(None), &s, later, 0);
+
+        // The rate limit holds automatic tests back, then lets one through.
+        let mut d = Detector::new(true, None);
+        d.on_status(&two, &MAINS, t0);
+        d.on_result(Outcome::NoMatch(None), &s, t0, 0);
+        let t1 = t0 + Duration::from_secs(30);
+        assert_eq!(
+            d.on_status(&three, &MAINS, t1),
+            Action::Show(Placement::NotDetected(Miss::NotYet))
+        );
+        assert_eq!(d.on_status(&three, &MAINS, t1), Action::Nothing);
+        assert_eq!(
+            d.on_status(&three, &MAINS, t0 + MIN_TEST_INTERVAL),
+            Action::Test
+        );
+
+        // Hidden: no test; shown again: looks again.
+        let mut d = Detector::new(true, None);
+        d.set_visible(false);
+        assert_eq!(
+            d.on_status(&two, &MAINS, t0),
+            Action::Show(Placement::NotDetected(Miss::NotYet))
+        );
+        d.set_visible(true);
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Test);
+
+        // Low battery: no automatic test; switched off: nothing.
+        let low = PowerState {
+            battery_percent: Some(5),
             ..MAINS
         };
-        assert_eq!(d.on_status(&one, &battery, t0), Action::Show(None));
-        // back on mains: rechecked
-        assert!(matches!(
-            d.on_status(&one, &MAINS, t0),
-            Action::Show(Some(_))
-        ));
-
-        // a confirmed cached port is trusted on connect, without a pulse
-        let two = status([(20000, 30.0), (20000, 40.0), (0, 0.0)]);
-        let cached = ThisComputer {
-            port: 0,
-            confirmed: true,
-        };
-        let mut d = Detector::new(true, Some(cached));
-        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Show(Some(cached)));
-        // but not when that port is idle
-        let mut d = Detector::new(true, Some(cached));
-        assert_eq!(
-            d.on_status(&one, &MAINS, t0),
-            Action::Show(Some(ThisComputer {
-                port: 1,
-                confirmed: false
-            }))
-        );
-        // disabled: nothing, and switching off clears
-        let mut d = Detector::new(false, None);
-        assert_eq!(d.on_status(&one, &MAINS, t0), Action::Nothing);
         let mut d = Detector::new(true, None);
-        d.on_status(&one, &MAINS, t0);
-        assert_eq!(d.set_enabled(false), Action::Show(None));
+        assert_eq!(
+            d.on_status(&two, &low, t0),
+            Action::Show(Placement::NotDetected(Miss::LowBattery))
+        );
+        let mut d = Detector::new(false, None);
+        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Show(Placement::Off));
+        let mut d = Detector::new(true, Some(found(1)));
+        d.on_status(&two, &MAINS, t0);
+        assert_eq!(d.set_enabled(false), Action::Show(Placement::Off));
     }
 
     #[test]
-    fn detector_pulses() {
-        let t0 = Instant::now();
-        let two = status([(20000, 30.0), (20000, 40.0), (0, 0.0)]);
-        let mut d = Detector::new(true, None);
-        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Pulse);
-        // statuses during the pulse are ignored
-        assert_eq!(d.on_status(&two, &MAINS, t0), Action::Nothing);
-        // ambiguous: one retry, then give up
-        assert_eq!(d.on_pulse(Correlation::Ambiguous, t0), Action::Pulse);
-        assert_eq!(d.on_pulse(Correlation::Ambiguous, t0), Action::Nothing);
-        assert_eq!(d.shown(), None);
-
-        // rate limit: a change soon after does not pulse again ...
-        let three = status([(20000, 30.0), (20000, 40.0), (20000, 20.0)]);
-        let t1 = t0 + Duration::from_secs(30);
-        assert_eq!(d.on_status(&three, &MAINS, t1), Action::Nothing);
-        // ... until the interval has passed
-        let t2 = t0 + MIN_PULSE_INTERVAL + Duration::from_secs(1);
-        assert_eq!(d.on_status(&three, &MAINS, t2), Action::Pulse);
-        let found = ThisComputer {
-            port: 2,
-            confirmed: true,
-        };
+    fn texts() {
+        assert_eq!(ago_text(5), "just now");
+        assert_eq!(ago_text(150), "2 min ago");
+        assert_eq!(ago_text(7300), "2 h ago");
+        assert_eq!(ago_text(90_000), "1 day ago");
+        assert_eq!(ago_text(3 * 86_400), "3 days ago");
+        let t = found(0);
+        assert_eq!(port_label(&t), "This Computer · 95% match");
         assert_eq!(
-            d.on_pulse(Correlation::Port(2), t2),
-            Action::Show(Some(found))
+            port_basis(&t, 1130),
+            "Rose with all 3 load steps; checked 2 min ago."
         );
-
-        // no pulse on a low battery
-        let low = PowerState {
-            ac_online: Some(true),
-            battery_percent: Some(5),
-        };
-        let mut d = Detector::new(true, None);
-        assert_eq!(d.on_status(&two, &low, t0), Action::Nothing);
+        let p = placement_text(&Placement::Port(t), 1000);
+        assert_eq!(p.title, "C1 · 95% match");
+        let p = placement_text(&Placement::OnBattery, 0);
+        assert_eq!(p.title, "This computer isn't plugged into this charger");
+        let p = placement_text(
+            &Placement::NotDetected(Miss::Weak {
+                port: 1,
+                percent: 41,
+            }),
+            0,
+        );
+        assert_eq!(
+            (p.title.as_str(), p.detail.as_str()),
+            ("Not detected", "Best match C2, 41%: too weak to tell.")
+        );
+        assert_eq!(
+            p.line(),
+            "Not detected. Best match C2, 41%: too weak to tell."
+        );
+        assert!(placement_text(&Placement::Checking, 0)
+            .line()
+            .starts_with("Checking… Loading"));
+        assert!(miss_text(&Miss::Several(2, 0)).starts_with("C1 and C3"));
+        for p in [
+            Placement::Unknown,
+            Placement::Off,
+            Placement::Checking,
+            Placement::NoPortInUse,
+            Placement::NotDetected(Miss::NoChange),
+        ] {
+            let t = placement_text(&p, 0);
+            assert!(!t.title.to_lowercase().contains("probabl"), "{t:?}");
+            assert!(!t.detail.to_lowercase().contains("probabl"), "{t:?}");
+        }
+        assert_eq!(label_percent(), 80);
     }
 
     #[test]
@@ -570,20 +823,62 @@ mod tests {
         );
         mk(
             "BAT0",
-            &[("type", "Battery"), ("capacity", "100"), ("power_now", "0")],
+            &[
+                ("type", "Battery"),
+                ("status", "Full"),
+                ("capacity", "100"),
+                ("power_now", "0"),
+            ],
         );
         mk(
             "hidpp_battery_0",
-            &[("type", "Battery"), ("scope", "Device"), ("capacity", "5")],
+            &[
+                ("type", "Battery"),
+                ("scope", "Device"),
+                ("status", "Charging"),
+                ("capacity", "5"),
+            ],
         );
         let s = read_power(d.path());
         assert_eq!(
             s,
             PowerState {
                 ac_online: Some(true),
+                battery_external: Some(true),
                 battery_percent: Some(100)
             }
         );
         assert_eq!(read_power(&d.path().join("missing")), PowerState::default());
+
+        // Unplugged: nothing online, the battery discharging. A charging
+        // mouse does not count.
+        let d = tempfile::tempdir().unwrap();
+        let mk = |name: &str, files: &[(&str, &str)]| {
+            let p = d.path().join(name);
+            std::fs::create_dir(&p).unwrap();
+            for (f, v) in files {
+                std::fs::write(p.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        mk("AC", &[("type", "Mains"), ("online", "0")]);
+        mk(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("status", "Discharging"),
+                ("capacity", "64"),
+            ],
+        );
+        mk(
+            "hidpp_battery_0",
+            &[
+                ("type", "Battery"),
+                ("scope", "Device"),
+                ("status", "Charging"),
+            ],
+        );
+        let s = read_power(d.path());
+        assert!(!s.on_external(), "{s:?}");
+        assert_eq!(s.battery_percent, Some(64));
     }
 }

@@ -4,6 +4,23 @@
   <requires lib="libadwaita" version="1.6"/>
   <template class="PmPortGroup" parent="AdwPreferencesGroup">
     <property name="title">Port</property>
+    <!-- Shown on the "This Computer" port only. -->
+    <property name="header-suffix">
+      <object class="GtkButton" id="check_button">
+        <property name="label">Check _Again</property>
+        <property name="use-underline">True</property>
+        <property name="valign">center</property>
+        <property name="visible">False</property>
+        <property name="action-name">win.check-this-computer</property>
+        <property name="tooltip-text">Run the load test again to see which port powers this computer</property>
+        <accessibility>
+          <property name="label">Check this computer's port again</property>
+        </accessibility>
+        <style>
+          <class name="flat"/>
+        </style>
+      </object>
+    </property>
     <child>
       <object class="AdwSwitchRow" id="output_row">
         <property name="title">Output</property>
