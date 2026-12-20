@@ -201,7 +201,7 @@ mod tests {
         let card = example();
         let d = draw(&card).unwrap();
         assert_eq!(d.rgb.len(), (SIDE * SIDE * 3) as usize);
-        assert_eq!((d.version, d.ec, d.module, d.left_out), (5, Ec::L, 4, 0));
+        assert_eq!((d.version, d.ec, d.module, d.left_out), (6, Ec::L, 4, 1));
         assert_eq!(decode(&d), card.vcard().unwrap());
 
         // The QR code and its quiet zone hold only black and white, and the

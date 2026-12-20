@@ -121,8 +121,9 @@ pub fn split_name(full: &str) -> (&str, &str) {
 
 /// A minimal vCard 3.0 for the QR code, `None` when every field is empty.
 ///
-/// Lines end in LF alone rather than CRLF: phone scanners read either, and
-/// every byte saved can mean a smaller QR version. No line is folded.
+/// Every line, `END:VCARD` included, ends in CRLF, as RFC 2426 requires:
+/// some phone scanners, iOS among them, are strict about it, and the extra
+/// byte per line rarely changes the QR version. No line is folded.
 pub fn vcard(name: &str, email: &str, phone: &str) -> Option<String> {
     let (name, email, phone) = (name.trim(), email.trim(), phone.trim());
     if name.is_empty() && email.is_empty() && phone.is_empty() {
@@ -134,16 +135,16 @@ pub fn vcard(name: &str, email: &str, phone: &str) -> Option<String> {
         .into_iter()
         .find(|s| !s.is_empty())
         .unwrap_or_default();
-    let mut v = String::from("BEGIN:VCARD\nVERSION:3.0\n");
-    v.push_str(&format!("N:{};{};;;\n", escape(family), escape(given)));
-    v.push_str(&format!("FN:{}\n", escape(shown)));
+    let mut v = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\n");
+    v.push_str(&format!("N:{};{};;;\r\n", escape(family), escape(given)));
+    v.push_str(&format!("FN:{}\r\n", escape(shown)));
     if !email.is_empty() {
-        v.push_str(&format!("EMAIL:{}\n", escape(email)));
+        v.push_str(&format!("EMAIL:{}\r\n", escape(email)));
     }
     if !phone.is_empty() {
-        v.push_str(&format!("TEL:{}\n", escape(phone)));
+        v.push_str(&format!("TEL:{}\r\n", escape(phone)));
     }
-    v.push_str("END:VCARD");
+    v.push_str("END:VCARD\r\n");
     Some(v)
 }
 
@@ -478,14 +479,14 @@ mod tests {
     fn builds_a_minimal_vcard() {
         assert_eq!(
             vcard("Alex Example", "alex@example.com", "+1 555 0100").unwrap(),
-            "BEGIN:VCARD\nVERSION:3.0\nN:Example;Alex;;;\nFN:Alex Example\n\
-             EMAIL:alex@example.com\nTEL:+1 555 0100\nEND:VCARD"
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alex;;;\r\nFN:Alex Example\r\n\
+             EMAIL:alex@example.com\r\nTEL:+1 555 0100\r\nEND:VCARD\r\n"
         );
         // Empty fields are left out; FN is never empty.
         assert_eq!(
             vcard("", " alex@example.com ", "").unwrap(),
-            "BEGIN:VCARD\nVERSION:3.0\nN:;;;;\nFN:alex@example.com\n\
-             EMAIL:alex@example.com\nEND:VCARD"
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:alex@example.com\r\n\
+             EMAIL:alex@example.com\r\nEND:VCARD\r\n"
         );
         assert_eq!(vcard(" ", "", ""), None);
         // Names: the last word is the family name; specials are escaped.
