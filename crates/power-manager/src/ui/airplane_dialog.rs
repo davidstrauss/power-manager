@@ -33,26 +33,10 @@ impl AirplaneDialog {
             .build();
         let page = adw::PreferencesPage::new();
 
-        // What "automatic" and "offer" mean, and that being connected and
-        // only seeing a network in range are treated differently.
-        let how_group = adw::PreferencesGroup::builder()
-            .title("How Airplane Networks Work")
-            .description(
-                "Automatic: when this computer connects to the network, travel mode turns on, \
-                 with Undo. When the network is only in range, not connected, travel mode is \
-                 offered instead.\n\
-                 Offer only: travel mode is offered, never turned on, whether this computer is \
-                 connected to the network or only sees it in range.\n\
-                 Offers come at most once per network per day. Travel mode that an automatic \
-                 network turned on ends when this computer leaves that network.",
-            )
-            .build();
-        page.add(&how_group);
-
         let user_group = adw::PreferencesGroup::builder()
             .title("Your Networks")
             .description(
-                "Wi-Fi names you add count as airplane networks. Matching ignores case, \
+                "Wi-Fi names you add are recognised as airplane networks. Matching ignores case, \
                  spaces and punctuation, and your entry wins over a built-in name.",
             )
             .build();
@@ -76,7 +60,7 @@ impl AirplaneDialog {
             .title("Built-In Networks")
             .description(
                 "Known in-flight Wi-Fi names. Switch one off if it is not an airplane's where \
-                 you travel. Generic names, which ground networks may also use, are offer only.",
+                 you travel. Generic names only ever offer travel mode.",
             )
             .build();
         let mut builtin_rows = Vec::new();
@@ -244,11 +228,8 @@ impl AirplaneDialog {
             .text(current.as_ref().map(|c| c.name.as_str()).unwrap_or(""))
             .build();
         let auto_row = adw::SwitchRow::builder()
-            .title("Automatic")
-            .subtitle(
-                "On: connecting turns travel mode on. Off: it is only offered. Either way, \
-                 seeing the network in range only offers it.",
-            )
+            .title("Turn Travel Mode On")
+            .subtitle("When off, travel mode is only offered")
             .subtitle_lines(0)
             .active(current.as_ref().is_none_or(|c| c.auto))
             .build();
