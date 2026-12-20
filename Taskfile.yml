@@ -37,6 +37,12 @@ tasks:
       # Run from an empty directory with -I so nothing nearby is imported.
       - mkdir -p /tmp/flatpak-cargo-generator-run
       - cd /tmp/flatpak-cargo-generator-run && {{.VENV}}/bin/python -I "{{.ROOT_DIR}}/{{.TOOL_DIR}}/flatpak-cargo-generator.py" "{{.ROOT_DIR}}/Cargo.lock" -o "{{.ROOT_DIR}}/flatpak/cargo-sources.json"
+      # The generator names Cargo's vendoring config `cargo/config`, which
+      # Cargo warns is deprecated; give it the current name.
+      - >-
+        sed -i 's/"dest-filename": "config"$/"dest-filename": "config.toml"/' flatpak/cargo-sources.json
+      - >-
+        grep -q '"dest-filename": "config.toml"' flatpak/cargo-sources.json
 
   test:
     desc: Run all workspace tests
