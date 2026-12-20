@@ -4,7 +4,7 @@
 //!
 //! Deliberately absent: every `02 xx` setting write (screen, ports, charging
 //! mode, ...), `02 01` factory reset, all OTA opcodes (`00 2E/2F/63/64/89/8A/8C`),
-//! Wi-Fi provisioning, `02 1F/20/21` screensaver writes.
+//! Wi-Fi provisioning, `02 1F/20/21/22` screensaver writes.
 
 use prime_proto::frame::{Frame, FLAG_ENCRYPTED, FUNCTION_SESSION, FUNCTION_TELEMETRY};
 use prime_proto::opcodes::*;
@@ -103,6 +103,22 @@ mod tests {
     #[test]
     fn refuses_every_ota_request() {
         for op in prime_proto::ota::REQUESTS {
+            assert!(!is_allowed(op), "{op:04X}");
+            for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                for enc in [true, false] {
+                    assert!(
+                        check_frame(&Frame::request(f, op, vec![], enc)).is_err(),
+                        "{op:04X} fn {f:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every screensaver request (select, transfer, switch) is refused too.
+    #[test]
+    fn refuses_every_screensaver_request() {
+        for op in prime_proto::screensaver::REQUESTS {
             assert!(!is_allowed(op), "{op:04X}");
             for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
                 for enc in [true, false] {

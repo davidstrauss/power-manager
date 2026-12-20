@@ -155,6 +155,22 @@ mod tests {
         }
     }
 
+    /// Nor any screensaver request.
+    #[test]
+    fn handshake_refuses_screensaver() {
+        let list = Allowlist::new(&[]);
+        for op in prime_proto::screensaver::REQUESTS {
+            for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                for enc in [true, false] {
+                    assert!(
+                        list.check(&Frame::request(f, op, vec![], enc)).is_err(),
+                        "{op:04X} fn {f:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn extra_entries() {
         static EXTRA: [Entry; 1] = [Entry {

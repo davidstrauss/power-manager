@@ -1061,6 +1061,22 @@ mod tests {
         assert_eq!(ALLOWLIST.entries().count(), 15);
     }
 
+    /// The app sends no screensaver request: the upload stays in prime-ctl
+    /// until it has worked on a charger.
+    #[test]
+    fn allowlist_refuses_screensaver() {
+        for op in prime_proto::screensaver::REQUESTS {
+            for f in [0x01, FUNCTION_TELEMETRY, 0x11] {
+                assert!(
+                    ALLOWLIST
+                        .check(&Frame::request(f, op, vec![1], true))
+                        .is_err(),
+                    "{op:04x} fn {f:#04x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_app_write_is_allowed() {
         use prime_proto::requests::Brightness;
