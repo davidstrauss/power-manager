@@ -14,7 +14,9 @@
         "--socket=fallback-x11",
         "--device=dri",
         "--system-talk-name=org.bluez",
-        "--system-talk-name=org.freedesktop.NetworkManager"
+        "--system-talk-name=org.freedesktop.NetworkManager",
+        "--filesystem=~/.gitconfig:ro",
+        "--filesystem=xdg-config/git/config:ro"
     ],
     "build-options": {
         "append-path": "/usr/lib/sdk/rust-stable/bin",

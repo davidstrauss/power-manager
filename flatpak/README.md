@@ -47,6 +47,7 @@ Or start "Power Manager" from the app grid.
 | `--system-talk-name=org.bluez` | Talk to the chargers over Bluetooth (BlueZ on the system bus) |
 | `--share=network` | Sign in to Anker and list the account's chargers |
 | `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri` | Show the window |
+| `--filesystem=~/.gitconfig:ro`, `--filesystem=xdg-config/git/config:ro` | Read Git's `user.name` and `user.email`, read-only, to suggest the contact card's name and email |
 
 The Anker session token and the guest ID go into the keyring through the
 Secret portal. The password is never stored. Which port powers this computer
