@@ -1142,26 +1142,46 @@ pub mod picture {
         } = decode(bytes)?;
         let upright_size = (img.width(), img.height());
         let pixels = render(&img, fit);
-        for quality in QUALITIES {
-            let jpeg = encode_jpeg(&pixels, quality)?;
+        let (picture, quality) = encode_fitting(&pixels, &QUALITIES)?;
+        Ok(Converted {
+            format,
+            stored_size,
+            upright_size,
+            reoriented,
+            fit,
+            pixels,
+            quality,
+            picture,
+        })
+    }
+
+    /// Qualities tried in turn for pictures with sharp edges, such as a QR
+    /// code: high ones first, so that compression does not blur the edges.
+    pub const SHARP_QUALITIES: [u8; 4] = [95, 90, 85, 75];
+
+    /// Encode `pixels` at the first of `qualities` whose JPEG fits
+    /// [`MAX_JPEG`]; returns it with the quality used.
+    pub fn encode_fitting(pixels: &RgbImage, qualities: &[u8]) -> Result<(Picture, u8), String> {
+        for &quality in qualities {
+            let jpeg = encode_jpeg(pixels, quality)?;
             if jpeg.len() <= MAX_JPEG {
                 let picture = Picture::new(jpeg).map_err(|e| e.to_string())?;
-                return Ok(Converted {
-                    format,
-                    stored_size,
-                    upright_size,
-                    reoriented,
-                    fit,
-                    pixels,
-                    quality,
-                    picture,
-                });
+                return Ok((picture, quality));
             }
         }
         Err(format!(
             "the JPEG stays above {MAX_JPEG} bytes even at quality {}",
-            QUALITIES[QUALITIES.len() - 1]
+            qualities.last().copied().unwrap_or_default()
         ))
+    }
+
+    /// Encode a picture drawn at 240×240 (`rgb`: rows from the top, 3 bytes
+    /// per pixel) at the first of `qualities` that fits; returns it with
+    /// the quality used.
+    pub fn encode_rgb(rgb: Vec<u8>, qualities: &[u8]) -> Result<(Picture, u8), String> {
+        let pixels = RgbImage::from_raw(SIDE, SIDE, rgb)
+            .ok_or_else(|| format!("the picture is not {SIDE}×{SIDE} RGB pixels"))?;
+        encode_fitting(&pixels, qualities)
     }
 
     /// A PNG of what the charger will decode: the JPEG that would be sent,
