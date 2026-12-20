@@ -26,7 +26,6 @@ pub const ALLOWED_OPCODES: &[(u16, &str)] = &[
         GET_ALL_INFO,
         "read: get all device info (only with --try-status)",
     ),
-    (REALTIME, "read: realtime poll (only with --try-status)"),
 ];
 
 #[derive(Debug)]
@@ -85,8 +84,8 @@ mod tests {
     #[test]
     fn refuses_writes_reset_ota() {
         for op in [
-            0x0201u16, 0x0203, 0x0204, 0x0206, 0x0207, 0x020B, 0x021F, 0x0220, 0x0221, 0x002E,
-            0x002F, 0x0063, 0x0064, 0x0089, 0x008A, 0x008C, 0x0520, 0x0024, 0x0000, 0xFFFF,
+            0x020Au16, 0x0201, 0x0203, 0x0204, 0x0206, 0x0207, 0x020B, 0x021F, 0x0220, 0x0221,
+            0x002E, 0x002F, 0x0063, 0x0064, 0x0089, 0x008A, 0x008C, 0x0520, 0x0024, 0x0000, 0xFFFF,
         ] {
             assert!(
                 check_frame(&Frame::request(1, op, vec![], false)).is_err(),

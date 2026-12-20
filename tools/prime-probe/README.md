@@ -20,7 +20,9 @@ before it reaches Bluetooth:
 | `00 01`, `00 03`, `00 29`, `00 05` | handshake: connect, capability negotiation, basic info, session capability |
 | `00 21`, `00 22`, `00 27` | ECDH key exchange, session/time-zone step, identity |
 | `00 23` | bind user (sent only with `--try-bind`) |
-| `02 00`, `02 0A` | read device info / realtime poll (sent only with `--try-status`) |
+| `02 00` | read device info (sent only with `--try-status`) |
+
+`02 0A` is deliberately absent: public tools call it a "realtime poll", but the official app sends it as "bind success" (protocol doc §14).
 
 It never sends setting writes, factory reset, OTA or screensaver commands. It does not
 turn the Bluetooth adapter on or off, and it does not pair.

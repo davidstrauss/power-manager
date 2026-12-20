@@ -908,19 +908,9 @@ impl Probe {
             None => "02 00: no reply".to_string(),
             Some(r) => format!("02 00: {} with {} TLVs", Self::status_text(r), r.tlvs.len()),
         };
-        let r = self
-            .exchange(
-                Step::Status,
-                fnt,
-                REALTIME,
-                requests::realtime(now(), &self.user_id),
-                Wait::Listen(Duration::from_secs(2)),
-            )
-            .await?;
-        let s020a = match &r {
-            None => "02 0A: no direct reply".to_string(),
-            Some(r) => format!("02 0A: {} with {} TLVs", Self::status_text(r), r.tlvs.len()),
-        };
+        // 02 0A is not sent: it is the official app's "bind success" action
+        // (protocol doc §14), so it does not belong in a read-only probe.
+        let s020a = "02 0A: not sent (bind action)";
         println!();
         println!(
             "listening {} s for pushes (03 00 is the A2687's 1 Hz stream) ...",
