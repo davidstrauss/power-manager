@@ -87,7 +87,7 @@ impl ContactCard {
 // ---------------------------------------------------------------------------
 // vCard
 
-/// Escape a vCard 3.0 text value: backslash, comma, semicolon and newlines.
+/// Escape a vCard 3.0 text value: backslash, comma, semicolon, and newlines.
 pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -213,7 +213,7 @@ fn git_value(raw: &str) -> String {
 
 /// The `[user]` section's `name` and `email` in Git configuration `text`
 /// (the last value wins, as in Git). Includes are not followed, and other
-/// sections, subsections and comments are skipped.
+/// sections, subsections, and comments are skipped.
 pub fn parse_git_user(text: &str) -> GitUser {
     let mut user = GitUser::default();
     let mut in_user = false;

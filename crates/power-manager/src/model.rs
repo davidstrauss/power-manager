@@ -1,5 +1,5 @@
 //! Non-UI logic: the charger list, the connection state machine, status →
-//! view-model mapping and brightness syncing. Everything here is unit-tested.
+//! view-model mapping, and brightness syncing. Everything here is unit-tested.
 
 use prime_proto::a2687::{PortReading, Status, PORT_COUNT, PORT_NAMES};
 use prime_proto::models::{Model, SupportLevel};
@@ -36,7 +36,7 @@ fn model_name(model: Option<&str>) -> Option<String> {
 /// versions that saved such entries spoke only the A2687 handshake.
 const LEGACY_PAIRED_MODEL: &str = "A2687";
 
-/// Normalise a Bluetooth address to `AA:BB:CC:DD:EE:FF`.
+/// Normalize a Bluetooth address to `AA:BB:CC:DD:EE:FF`.
 pub fn normalize_mac(s: &str) -> Option<String> {
     prime_ble::parse_address(s).map(|a| a.to_string())
 }

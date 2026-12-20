@@ -130,7 +130,7 @@ pub struct UsbId {
 }
 
 /// Read a small unsigned value, typed (`01 v`, `02 lo hi`, `03 …`) or raw
-/// (one, two or four bytes).
+/// (one, two, or four bytes).
 fn scalar(v: &[u8]) -> Option<u32> {
     match TypedValue::decode(v) {
         Some(TypedValue::U8(x)) => Some(x.into()),

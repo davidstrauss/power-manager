@@ -2,7 +2,7 @@
 //!
 //! Nothing is assumed. First, is this computer on external power at all
 //! ([`read_power`]: a mains or USB supply online, or a battery charging, not
-//! charging or full)? On battery it is not on this charger: no port is shown,
+//! charging, or full)? On battery it is not on this charger: no port is shown,
 //! no load test runs, and the port remembered for this charger is dropped.
 //! On external power it may still be on another charger, so a port is
 //! labeled only from a test:
@@ -98,7 +98,7 @@ fn read_trim(p: &Path) -> Option<String> {
 ///
 /// On some laptops (the ThinkPad T16, for one) the UCSI supply reports a
 /// fixed 5 V / 3 A whatever is negotiated, and the battery's `power_now`
-/// reads 0 when full, so only `online`, `status`, `present` and `capacity`
+/// reads 0 when full, so only `online`, `status`, `present`, and `capacity`
 /// are used. On the T16 on a USB-C charger, `AC/online`, the port's own
 /// `ucsi-source-psy-USBC000:00N/online` and the battery's `Discharging` all
 /// change within a second or two of unplugging.
@@ -404,7 +404,7 @@ impl Detector {
 
     /// One port supplying power and the switch test allowed: the switch
     /// test. Otherwise the load test (with several ports it ranks them, and
-    /// the user is offered the switch test afterwards).
+    /// the user is offered the switch test afterward).
     fn start_best(&mut self, status: &Status, power: &PowerState, now: Instant) -> Action {
         match switch_test::plan(status, power, self.can_write, None) {
             Plan::Auto(order) => self.start_switch(order, true, now),
@@ -491,7 +491,7 @@ impl Detector {
         }
     }
 
-    /// A switch test ended (`view.stage` is done, canceled or stuck off).
+    /// A switch test ended (`view.stage` is done, canceled, or stuck off).
     /// `status` and `power` are as they are now, so the ports it switched
     /// and this computer's trip onto battery are not taken for changes.
     pub fn on_switch_result(

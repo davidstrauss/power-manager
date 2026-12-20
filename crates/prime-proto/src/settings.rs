@@ -255,8 +255,8 @@ impl CustomPower {
     }
 
     /// The write that puts a stored profile (status `AB`) back as it was:
-    /// custom mode, profile 1, and `AB`'s auto exit, watts and masks. It
-    /// leaves custom mode on; write the previous charging mode afterwards to
+    /// custom mode, profile 1, and `AB`'s auto exit, watts, and masks. It
+    /// leaves custom mode on; write the previous charging mode afterward to
     /// leave it (the charger keeps the limits and clears the active flag).
     pub fn from_stored(stored: &CustomProfileGuess) -> Result<Self, String> {
         Self::check_watts(&stored.watts)?;

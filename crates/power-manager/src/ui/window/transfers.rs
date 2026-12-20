@@ -470,7 +470,7 @@ impl Window {
             }
         }
         if !w.cancel.is_sensitive() {
-            // Cancelling: keep saying so until it ends.
+            // Canceling: keep saying so until it ends.
             return;
         }
         w.title.set_label(title);

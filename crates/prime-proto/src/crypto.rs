@@ -253,7 +253,7 @@ pub fn derive_gcm(shared: &[u8; 32]) -> ([u8; 16], [u8; 12]) {
 }
 
 /// What to do when AES V1 key material is shorter than 16 bytes (open
-/// question §10.1: the behaviour is unknown).
+/// question §10.1: the behavior is unknown).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ShortKeyPolicy {
     #[default]

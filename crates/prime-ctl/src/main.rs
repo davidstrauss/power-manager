@@ -1,7 +1,7 @@
 //! prime-ctl: a minimal control CLI for the Anker A2687 (160W Prime Charger).
 //!
 //! `status` prints one decoded snapshot; `brightness`, `port`,
-//! `charging-mode`, `screen-timeout`, `orientation` and `auto-rotate` write
+//! `charging-mode`, `screen-timeout`, `orientation`, and `auto-rotate` write
 //! one setting and read it back; `power-cap` is an experimental custom
 //! profile write; `selftest` tries every new write and restores it.
 //! `guest-id` and `bind` support the experimental guest mode. `ota` is the
@@ -98,18 +98,18 @@ fn choice<T: Choice>(s: &str) -> Result<T, String> {
 enum Cmd {
     /// Connect, print one decoded status snapshot, disconnect.
     Status(Target),
-    /// Set the screen brightness (0-100), then read the status back.
+    /// Set the screen brightness (0–100), then read the status back.
     Brightness {
         #[command(flatten)]
         target: Target,
-        /// Brightness in percent, 0-100.
+        /// Brightness in percent, 0–100.
         percent: Brightness,
     },
     /// Switch a port's output on or off (02 07), then read AC-AE back.
     Port {
         #[command(flatten)]
         target: Target,
-        /// C1, C2 or C3.
+        /// C1, C2, or C3.
         port: Port,
         state: OnOff,
         /// Allow switching off a port that is delivering power.
@@ -123,14 +123,14 @@ enum Cmd {
         #[arg(value_parser = choice::<ChargingMode>)]
         mode: ChargingMode,
     },
-    /// Set the screen-off time (02 03): 30s, 1min, 5min, 30min or 12h. Read back from A8.
+    /// Set the screen-off time (02 03): 30s, 1min, 5min, 30min, or 12h. Read back from A8.
     ScreenTimeout {
         #[command(flatten)]
         target: Target,
         #[arg(value_parser = choice::<ScreenOffTime>)]
         time: ScreenOffTime,
     },
-    /// Set the screen orientation (02 0B): up, left, down or right. Read back from AF.
+    /// Set the screen orientation (02 0B): up, left, down, or right. Read back from AF.
     Orientation {
         #[command(flatten)]
         target: Target,
@@ -149,7 +149,7 @@ enum Cmd {
     PowerCap {
         #[command(flatten)]
         target: Target,
-        /// Watts for C1 (0 = off, else 15-140).
+        /// Watts for C1 (0 = off, else 15–140).
         #[arg(long)]
         c1: u8,
         #[arg(long)]
@@ -175,7 +175,7 @@ enum Cmd {
     /// Print the saved guest ID, creating it on first use.
     GuestId,
     /// EXPERIMENTAL: bind a reset charger to an ID. This re-binds the charger:
-    /// the Anker phone app is refused afterwards until the charger is reset
+    /// the Anker phone app is refused afterward until the charger is reset
     /// and paired there again.
     Bind {
         #[command(flatten)]
@@ -277,7 +277,7 @@ enum ScreensaverCmd {
     /// (02 1F, 02 20, 02 21). --dry-run converts and checks only.
     #[command(long_about = SCREENSAVER_UPLOAD_ABOUT)]
     Upload {
-        /// The picture: PNG, JPEG, GIF, BMP or WebP.
+        /// The picture: PNG, JPEG, GIF, BMP, or WebP.
         image: PathBuf,
         /// Charger Bluetooth address, e.g. 7C:E9:13:77:C3:64. Optional with
         /// --dry-run: without it nothing is sent at all.
@@ -286,14 +286,14 @@ enum ScreensaverCmd {
         #[arg(long, value_enum, default_value_t = FitArg::Crop)]
         fit: FitArg,
         /// Also write the converted picture here as a PNG: the JPEG that
-        /// would be sent, decoded again, to check colours and orientation.
+        /// would be sent, decoded again, to check colors and orientation.
         #[arg(long, value_name = "FILE")]
         preview: Option<PathBuf>,
         /// Convert and check, upload nothing. With a MAC it connects
         /// read-only (handshake and one status read).
         #[arg(long)]
         dry_run: bool,
-        /// Picture id, 1-65535 (default: from the CRC, 1000-60999).
+        /// Picture id, 1–65535 (default: from the CRC, 1000–60999).
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         id: Option<u16>,
         /// Confirm the experimental upload. Needed until one upload has

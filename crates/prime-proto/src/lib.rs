@@ -1,7 +1,7 @@
 //! Anker Prime charger BLE protocol ("ZX" / FF09 frames).
 //!
 //! This crate is transport-agnostic: it builds and parses frames, TLV payloads,
-//! fragments and the session ciphers, but it never touches Bluetooth. The
+//! fragments, and the session ciphers, but it never touches Bluetooth. The
 //! source of truth is `docs/protocol/anker-prime.md` in this repository; the
 //! section numbers in the doc comments (§4.3, §5.1, ...) refer to it.
 //!

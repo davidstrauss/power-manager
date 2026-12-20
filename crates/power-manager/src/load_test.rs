@@ -12,7 +12,7 @@
 //! [`TAIL`] of idle readings after the last step. Each port's readings
 //! (1 Hz, from the charger's status pushes) are compared with the load as it
 //! actually ran, delayed by each lag from 0 to [`MAX_LAG`] seconds (fans,
-//! turbo and the charger's own averaging lag the response); the lag that
+//! turbo, and the charger's own averaging lag the response); the lag that
 //! fits best is used:
 //!
 //! * **Correlation** (Pearson's r) between the port's watts and the load
@@ -32,9 +32,9 @@
 //!
 //! The confidence is `max(r, 0) × min(rise / 5 W, 1) × steps risen / 3`: a
 //! port needs a clean, large rise that comes and goes with every step to
-//! score high. A port is labeled only at [`LABEL_AT`] (80 %) or more, and
-//! only when no other port reaches [`RIVAL_AT`] (50 %). Missing even one step
-//! caps the confidence at 67 %, so a label always means all three steps.
+//! score high. A port is labeled only at [`LABEL_AT`] (80%) or more, and
+//! only when no other port reaches [`RIVAL_AT`] (50%). Missing even one step
+//! caps the confidence at 67%, so a label always means all three steps.
 //!
 //! Everything here is pure and takes time as an argument; [`Load`] is the
 //! one part that spins the processor.
@@ -61,7 +61,7 @@ pub const MAX_LAG: usize = 3;
 /// Scales a median absolute deviation to the standard deviation of normal
 /// noise.
 const MAD_SCALE: f64 = 1.4826;
-/// The rise at full load that counts in full towards the confidence.
+/// The rise at full load that counts in full toward the confidence.
 pub const MIN_RISE_WATTS: f64 = 5.0;
 /// A step counts as followed when the port rose this much with it ...
 pub const MIN_STEP_WATTS: f64 = 2.5;
@@ -503,7 +503,7 @@ impl Run {
 }
 
 /// A test as the user sees it: the schedule, the load as it ran, every
-/// reading and the scores, at one moment. Only real readings are in it.
+/// reading, and the scores, at one moment. Only real readings are in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunView {
     pub attempt: u8,
@@ -965,7 +965,7 @@ pub(crate) mod tests {
         // In ±12 W of noise: lost.
         let s = c1(&|x, i| 50.0 + 8.0 * x + 12.0 * noise(8, i));
         assert!(s.confidence < 0.5, "{s:?}");
-        // A clean rise of 3 W: real but too small to tell (60 % at most).
+        // A clean rise of 3 W: real but too small to tell (60% at most).
         let s = c1(&|x, i| 50.0 + 3.0 * x + 0.1 * noise(9, i));
         assert!((0.5..0.62).contains(&s.confidence), "{s:?}");
         assert_eq!(
@@ -1053,7 +1053,7 @@ pub(crate) mod tests {
         assert_eq!(r.stage(), Stage::Done(Outcome::Port(1)));
     }
 
-    /// What the banner, the status row and the chart's description say as
+    /// What the banner, the status row, and the chart's description say as
     /// a test goes on.
     #[test]
     fn view_texts() {
@@ -1088,7 +1088,7 @@ pub(crate) mod tests {
         r.tick(at(7.0));
         assert!(r.view(at(7.1)).banner().contains("resting after step 1"));
 
-        // A finished match names the port, its score and its evidence.
+        // A finished match names the port, its score, and its evidence.
         let s = trace(|p, x, _| Some([50.0 + 9.0 * x, 16.0, 0.0][p]));
         let mut v = RunView {
             attempt: 1,

@@ -1,5 +1,5 @@
 //! Firmware updates and screen pictures in the app: the parts of the flows
-//! that need no Bluetooth, network or GTK (what an offer is, the time left,
+//! that need no Bluetooth, network, or GTK (what an offer is, the time left,
 //! the texts), so they can be tested.
 //!
 //! **Both are experimental: neither has run on a real charger yet.** The
@@ -197,7 +197,7 @@ pub const PICTURE_AFTER_STOP: &str = "Nothing more was sent. The charger keeps i
 pictures; the slot being written holds part of a picture until a later upload replaces it.";
 
 /// The result of an upload whose chunks were all acknowledged, from what
-/// status `E1` said afterwards. `old_module`: the charger's module firmware
+/// status `E1` said afterward. `old_module`: the charger's module firmware
 /// is older than the one the upload was tested on.
 pub fn picture_result(verdict: &Verdict, old_module: bool) -> Result<String, String> {
     let hint = if old_module {

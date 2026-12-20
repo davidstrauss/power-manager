@@ -158,7 +158,7 @@ impl Incoming {
         (!s.is_empty()).then_some(s)
     }
 
-    /// One line for logs: opcode, status and plaintext.
+    /// One line for logs: opcode, status, and plaintext.
     pub fn describe(&self) -> String {
         let f = &self.frame;
         let status = self

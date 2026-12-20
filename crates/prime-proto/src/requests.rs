@@ -1,7 +1,7 @@
 //! Plaintext request payloads for the handshake and the read-only commands.
 //! Encryption and framing are applied by the caller.
 //!
-//! Two flavours of the unencrypted-handshake TLVs exist:
+//! Two flavors of the unencrypted-handshake TLVs exist:
 //!
 //! * [`Flavor::Doc`]: as the protocol doc describes them (§4.1), with
 //!   `A2 = userId` in connect/negotiate/basic-info, and as seen in a published
@@ -58,8 +58,8 @@ pub fn basic_info(f: Flavor, t: u32, user_id: &str) -> Vec<u8> {
     }
 }
 
-/// `00 05` set capability. `auth_type` is A5 for the doc flavour (0x40 in
-/// the published legacy capture); the A2687 flavour sends the fixed body
+/// `00 05` set capability. `auth_type` is A5 for the doc flavor (0x40 in
+/// the published legacy capture); the A2687 flavor sends the fixed body
 /// `A3 20, A4 29 01, A5 44, A6 02`.
 pub fn set_capability(f: Flavor, t: u32, user_id: &str, auth_type: u8) -> Vec<u8> {
     match f {
@@ -264,7 +264,7 @@ mod tests {
     }
 
     /// Published A2687 brightness bodies: djui/ankered (MIT) tests that the
-    /// decrypted plaintext of its `0x4204` frame has `A2 = 01 4B` (75 %), and
+    /// decrypted plaintext of its `0x4204` frame has `A2 = 01 4B` (75%), and
     /// builds it as `A1 = 21, A2 = 01 <v>, FE = <u32 LE epoch>`; AnkerLinker's
     /// `SingleValueTLV` and LYJW131's docs describe the same envelope.
     #[test]
@@ -353,7 +353,7 @@ mod tests {
     }
 
     /// The published plaintext frames of an older A2687 firmware (djui/ankered,
-    /// MIT, from T-REX-XP/Anker-BLE) match the doc flavour byte for byte.
+    /// MIT, from T-REX-XP/Anker-BLE) match the doc flavor byte for byte.
     #[test]
     fn doc_flavor_matches_legacy_capture() {
         let uid36 = "b2dc0b17-b75d-4abf-ba6e-ec7c997c23e7";

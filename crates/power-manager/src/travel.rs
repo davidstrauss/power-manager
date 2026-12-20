@@ -188,7 +188,7 @@ impl SavedProfile {
 pub enum Phase {
     /// Off, and nothing of the user's is waiting to be restored.
     Off,
-    /// Waiting for the charging mode, the stored profile and the port
+    /// Waiting for the charging mode, the stored profile, and the port
     /// switches to be reported.
     Waiting,
     /// Every port is switched off: there is nothing to limit.

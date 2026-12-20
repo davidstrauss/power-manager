@@ -15,14 +15,14 @@
 //! * `ota` without `--flash` (the default dry run): the handshake and
 //!   `02 00`, nothing else ([`OTA_DRY_RUN`]).
 //! * `ota --flash`, after the serial number is typed at the prompt: the
-//!   handshake, `02 00` and the five firmware-update requests of §7.4
+//!   handshake, `02 00`, and the five firmware-update requests of §7.4
 //!   ([`OTA_FLASH`]). No other subcommand can reach this list.
 //!
 //! * `screensaver upload --dry-run` with a MAC: the handshake and `02 00`
 //!   ([`SCREENSAVER_DRY_RUN`]).
-//! * `screensaver upload`: the handshake, `02 00` and the picture requests
+//! * `screensaver upload`: the handshake, `02 00`, and the picture requests
 //!   `02 1F`, `02 20`, `02 21` ([`SCREENSAVER_UPLOAD`]).
-//! * `screensaver show`: the handshake, `02 00` and `02 1F`
+//! * `screensaver show`: the handshake, `02 00`, and `02 1F`
 //!   ([`SCREENSAVER_SHOW`]).
 //! * `screensaver on|off` (needs `--yes`): the handshake, `02 00` and
 //!   `02 22` ([`SCREENSAVER_SWITCH`]).

@@ -4,7 +4,7 @@
 //!   the Anker session (token + account ID, never the password) and the guest ID.
 //! * `$XDG_CONFIG_HOME/power-manager/state.json`: non-secret state, i.e.
 //!   guest mode on/off, chargers paired in guest mode, preferences, the
-//!   "this computer" port cache and the contact card's details.
+//!   "this computer" port cache, and the contact card's details.
 
 use crate::airplane::UserLists;
 use crate::config::{APP_ID, CONFIG_DIR_NAME};

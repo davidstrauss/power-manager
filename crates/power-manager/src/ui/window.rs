@@ -1,4 +1,4 @@
-//! The main window: welcome page, charger list and charger page.
+//! The main window: welcome page, charger list, and charger page.
 
 use super::airplane_dialog::AirplaneDialog;
 use super::history_chart::HistoryChart;
@@ -117,7 +117,7 @@ impl Background {
     }
 }
 
-/// Notification ids: travel mode turned on, off or offered; and a problem.
+/// Notification ids: travel mode turned on, off, or offered; and a problem.
 const NOTIFY_TRAVEL: &str = "travel";
 const NOTIFY_PROBLEM: &str = "travel-problem";
 
@@ -326,9 +326,9 @@ mod imp {
 
         /// The open charger's serial number, once known.
         pub serial: RefCell<Option<String>>,
-        /// Checking for, downloading and installing firmware.
+        /// Checking for, downloading, and installing firmware.
         pub fw: RefCell<transfers::FirmwareUi>,
-        /// The screen picture chosen, its conversion and the last upload.
+        /// The screen picture chosen, its conversion, and the last upload.
         pub pic: RefCell<transfers::PictureUi>,
         /// The contact card as saved: a field the user never changed stays
         /// `None`, so it is suggested afresh next time.
@@ -716,7 +716,7 @@ impl Window {
             && *self.imp().background.borrow() == Background::Allowed
     }
 
-    /// Close the window but keep the app, the Wi-Fi watcher and the backend
+    /// Close the window but keep the app, the Wi-Fi watcher, and the backend
     /// running.
     fn hide_to_background(&self) {
         let imp = self.imp();
@@ -1051,7 +1051,7 @@ impl Window {
         self.update_switch_row();
     }
 
-    /// The group's status row, banner and per-port rows from the test
+    /// The group's status row, banner, and per-port rows from the test
     /// shown (the switch test or the load test).
     fn update_test_rows(&self) {
         let imp = self.imp();

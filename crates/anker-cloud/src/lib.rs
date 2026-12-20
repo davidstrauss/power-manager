@@ -4,7 +4,7 @@
 //! download the images with size and MD5 verification.
 //!
 //! Nothing here talks Bluetooth or flashes anything. The API is described in
-//! `docs/protocol/anker-prime.md` (§7.2-7.3, §8); thomluther/anker-solix-api (MIT)
+//! `docs/protocol/anker-prime.md` (§7.2–7.3, §8); thomluther/anker-solix-api (MIT)
 //! was the reference for the login encryption and endpoint
 //! shapes.
 

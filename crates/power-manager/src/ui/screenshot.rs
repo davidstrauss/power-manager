@@ -14,7 +14,7 @@
 //!   picture chosen for the screen) or `contact-card` (the same with the
 //!   contact card made from the demo's made-up details).
 //! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`,
-//!   `history`, `firmware` or `picture`: the part of the page scrolled to
+//!   `history`, `firmware`, or `picture`: the part of the page scrolled to
 //!   the top.
 //! * `POWER_MANAGER_SCREENSHOT_SIZE`: logical size, default `900x1000`.
 //! * `POWER_MANAGER_SCREENSHOT_SCALE`: pixels per logical pixel, default 1.
@@ -220,8 +220,8 @@ fn scroll_to(anchor: &gtk::Widget) {
     }
 }
 
-/// The window background colour of the current style, read through a probe
-/// widget whose text colour is set to it.
+/// The window background color of the current style, read through a probe
+/// widget whose text color is set to it.
 fn window_background(window: &Window) -> gtk::gdk::RGBA {
     let display = WidgetExt::display(window);
     let css = gtk::CssProvider::new();

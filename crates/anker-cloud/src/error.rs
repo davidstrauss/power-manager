@@ -68,7 +68,7 @@ impl fmt::Display for ApiError {
 }
 
 impl ApiError {
-    /// What to try for a known Anker error code (codes as catalogued by
+    /// What to try for a known Anker error code (codes as cataloged by
     /// anker-solix-api's `errors.py`; meanings partly inferred there).
     pub fn hint(&self) -> Option<&'static str> {
         Some(match self.code {

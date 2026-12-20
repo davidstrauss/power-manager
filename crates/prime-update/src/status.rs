@@ -67,7 +67,7 @@ pub async fn read_snapshot(s: &mut Session) -> Result<Option<Snapshot>, prime_bl
     Ok(None)
 }
 
-/// The serial, firmware and module versions the firmware checks compare,
+/// The serial, firmware, and module versions the firmware checks compare,
 /// from the handshake and one status read.
 pub fn facts_of(s: &Session, st: &Status) -> ChargerFacts {
     let i = s.info();

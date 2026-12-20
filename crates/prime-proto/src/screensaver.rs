@@ -19,7 +19,7 @@
 //! 02 21 data × count (u16 index from 0, 156 bytes, the last zero-padded)
 //!       every 10th chunk    ─ 0A 21: 00, A2 = next index
 //!       the last chunk      ─ 0A 21: 10 (stored), A2 = count
-//! then status E1 bytes 2-3 show the id: the picture is on the screen
+//! then status E1 bytes 2–3 show the id: the picture is on the screen
 //! ```
 //!
 //! The driver loops on [`Upload::poll`] the same way as [`crate::ota`]: it
@@ -80,7 +80,7 @@ pub const CUSTOM_TYPE: u8 = 3;
 pub const START_A2: u8 = 1;
 /// The text the official app sends in `FD` of `02 1F`. Public.
 pub const URL_PLACEHOLDER: &str = "SmallChargingUrl";
-/// Status TLV with the picture on screen (10 bytes; bytes 2-3 the id).
+/// Status TLV with the picture on screen (10 bytes; bytes 2–3 the id).
 /// Public (LYJW131, djui, silviot).
 pub const TAG_CURRENT: u8 = 0xE1;
 /// Pictures the charger keeps. Public (LYJW131: a fifth upload overwrites
@@ -94,7 +94,7 @@ pub const MAX_JPEG: usize = 60_000;
 pub const GCM_TAG_LEN: usize = 16;
 
 /// Plaintext lengths of the three upload requests (LYJW131: frames of 73,
-/// 75 and 193 bytes on the wire).
+/// 75, and 193 bytes on the wire).
 pub const SELECT_LEN: usize = 47;
 pub const START_LEN: usize = 49;
 pub const DATA_LEN: usize = 167;
@@ -139,7 +139,7 @@ pub fn chunk_count(len: usize) -> usize {
     len.div_ceil(CHUNK)
 }
 
-/// The id used when the user names none: 1000-60999, derived from the CRC,
+/// The id used when the user names none: 1000–60999, derived from the CRC,
 /// so the same picture gets the same id again. The charger accepts any id
 /// below 65536 and reports only 16 bits in `E1` (LYJW131 tested 1001 and
 /// 1002; silviot picks 1000 + random below 60000). The derivation is ours.
@@ -609,7 +609,7 @@ pub struct Upload {
 }
 
 impl Upload {
-    /// `id`: the picture id (1-65535; [`default_id`] picks one).
+    /// `id`: the picture id (1–65535; [`default_id`] picks one).
     /// `unix_base`: the Unix time at `now = 0`, for the timestamps.
     pub fn new(
         picture: Picture,
@@ -989,7 +989,7 @@ pub mod picture {
     /// How a picture that is not square becomes square.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Fit {
-        /// Cut the middle square out (what LYJW131, djui and silviot do).
+        /// Cut the middle square out (what LYJW131, djui, and silviot do).
         Crop,
         /// Shrink the whole picture to fit and fill the rest with black.
         Letterbox,
@@ -1132,7 +1132,7 @@ pub mod picture {
     /// Qualities tried in turn until the JPEG fits [`MAX_JPEG`].
     pub const QUALITIES: [u8; 5] = [JPEG_QUALITY, 75, 65, 55, 45];
 
-    /// Decode, turn upright, fit to 240×240 and encode.
+    /// Decode, turn upright, fit to 240×240, and encode.
     pub fn convert(bytes: &[u8], fit: Fit) -> Result<Converted, String> {
         let Decoded {
             image: img,
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[test]
     fn frames_fit_one_write_and_match_the_public_sizes() {
-        // LYJW131: 73, 75 and 193 bytes on the wire.
+        // LYJW131: 73, 75, and 193 bytes on the wire.
         for (len, wire) in [(SELECT_LEN, 73), (START_LEN, 75), (DATA_LEN, 193)] {
             assert_eq!(len + GCM_TAG_LEN + OVERHEAD, wire);
         }

@@ -194,7 +194,7 @@ pub fn login(
     });
     let mut headers = common_headers(info, None, 0);
     headers.push(("Openudid".into(), info.openudid.clone()));
-    // The log copy masks the password ciphertext and the e-mail.
+    // The log copy masks the password ciphertext and the email.
     let log = redact::json(&body);
     RequestSpec {
         method: "POST",
@@ -425,7 +425,7 @@ mod tests {
         );
         assert_eq!(r.header("App-Name"), Some("anker_power"));
         assert!(r.header("X-Auth-Token").is_none());
-        // The log copy never contains the password ciphertext or the e-mail.
+        // The log copy never contains the password ciphertext or the email.
         let d = r.describe();
         assert!(!d.contains("EiuTgMYDF66m1XHP44DRU4XXcu9OqQjYmO1tDxJ1PLE="));
         assert!(!d.contains("user@example.com"));

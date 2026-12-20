@@ -110,7 +110,7 @@ impl Frame {
         self.payload.len() + OVERHEAD
     }
 
-    /// Serialise with length field and checksum.
+    /// Serialize with length field and checksum.
     ///
     /// # Panics
     /// If the frame would exceed 65535 bytes (no real frame comes close).
@@ -132,7 +132,7 @@ impl Frame {
         out
     }
 
-    /// Strict parse: magic, length field and checksum must all match.
+    /// Strict parse: magic, length field, and checksum must all match.
     pub fn parse(raw: &[u8]) -> Result<Frame, FrameError> {
         let (frame, ok) = Self::parse_ignoring_checksum(raw)?;
         if !ok {
@@ -201,7 +201,7 @@ impl Frame {
 }
 
 /// Rebuilds frames from a byte stream of notifications, which may split one
-/// frame or carry several. Cuts on the length field and resynchronises on the
+/// frame or carry several. Cuts on the length field and resynchronizes on the
 /// magic if garbage arrives.
 #[derive(Default, Debug)]
 pub struct FrameAssembler {
@@ -246,7 +246,7 @@ impl FrameAssembler {
         &self.buf
     }
 
-    /// Bytes thrown away while resynchronising.
+    /// Bytes thrown away while resynchronizing.
     pub fn dropped(&self) -> usize {
         self.dropped
     }

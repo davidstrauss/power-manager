@@ -29,7 +29,7 @@ use session::Session;
     about = "List and download the firmware Anker offers for your Prime chargers (read-only; never flashes)"
 )]
 struct Cli {
-    /// Print every request and response (tokens, password and e-mail are masked).
+    /// Print every request and response (tokens, password, and email are masked).
     #[arg(short, long, global = true)]
     verbose: bool,
 
@@ -75,7 +75,7 @@ struct LoginArgs {
     /// Account country, ISO 3166 alpha-2 (US, DE, GB, ...) [default: US for com, DE for eu].
     #[arg(long)]
     country: Option<String>,
-    /// Account e-mail (prompted if omitted).
+    /// Account email (prompted if omitted).
     #[arg(long, env = "ANKER_EMAIL")]
     email: Option<String>,
     /// Model-Type header: the app sends PHONE, anker-solix-api sends DESKTOP.

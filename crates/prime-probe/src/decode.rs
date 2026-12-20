@@ -1,4 +1,4 @@
-//! Human-readable rendering of frames, TLVs and status values.
+//! Human-readable rendering of frames, TLVs, and status values.
 
 use prime_proto::opcodes;
 use prime_proto::status::BleStatus;

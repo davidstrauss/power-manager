@@ -328,7 +328,7 @@ mod tests {
         assert!(parse_terminal_id("u", &v).is_err());
     }
 
-    /// Live guest answers for an A2687 (2026-12-20): HTTP 200, code 0, and
+    /// Live guest answers for an A2687 (December 20, 2026): HTTP 200, code 0, and
     /// nothing offered.
     #[test]
     fn ota_guest_empty_answers() {

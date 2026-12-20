@@ -1,6 +1,6 @@
 //! The application ID and display name, in one place.
 //!
-//! The Flatpak manifest, desktop file, AppStream metainfo and icon under
+//! The Flatpak manifest, desktop file, AppStream metainfo, and icon under
 //! `flatpak/` carry the same ID in their file names and contents; rename them
 //! together with this constant.
 

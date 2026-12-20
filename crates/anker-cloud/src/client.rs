@@ -21,7 +21,7 @@ pub struct AnkerClient {
     trace: Option<TraceFn>,
 }
 
-/// Status, final URL and parsed envelope of one API call.
+/// Status, final URL, and parsed envelope of one API call.
 #[derive(Debug, Clone)]
 pub struct ApiResponse {
     pub status: u16,

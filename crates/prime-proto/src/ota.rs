@@ -348,7 +348,7 @@ pub fn module_data_len(chunk: usize) -> usize {
 // Replies
 
 /// A small unsigned TLV value: typed (`01 v`, `02 lo hi`, `03 b0..b3`, as
-/// A2687 status TLVs are) or, failing that, raw 1, 2 or 4 bytes LE. Which
+/// A2687 status TLVs are) or, failing that, raw 1, 2, or 4 bytes LE. Which
 /// form OTA replies use is unknown, so both are read.
 pub fn scalar(v: &[u8]) -> Option<u32> {
     match TypedValue::decode(v) {
@@ -1347,7 +1347,7 @@ mod tests {
 
     #[test]
     fn crc32_xz_check_value() {
-        // The catalogue check value of CRC-32/XZ (and CRC-32/ISO-HDLC).
+        // The catalog check value of CRC-32/XZ (and CRC-32/ISO-HDLC).
         assert_eq!(crc32_xz(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_xz(b""), 0);
     }

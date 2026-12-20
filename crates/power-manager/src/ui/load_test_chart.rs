@@ -1,11 +1,11 @@
 //! The live chart of the "this computer" load test: the load steps as
 //! shaded bands (as they really ran; the steps still to come are lighter),
 //! and each port's change in power since before the test, one dot per
-//! reading, in the history chart's colours and dash patterns. The matched
+//! reading, in the history chart's colors and dash patterns. The matched
 //! port is drawn heavier once the test ends.
 //!
 //! Only real readings are drawn: the chart is redrawn when a new reading,
-//! a step or the result arrives, never animated in between. For screen
+//! a step, or the result arrives, never animated in between. For screen
 //! readers it is an image whose description (set by the window) carries
 //! every port's score.
 

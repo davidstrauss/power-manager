@@ -79,7 +79,7 @@ impl PortOrder {
         self.len == 0
     }
 
-    /// "C1", "C1 and C2", "C1, C2 and C3".
+    /// "C1", "C1 and C2", "C1, C2, and C3".
     pub fn names(&self) -> String {
         let n: Vec<&str> = self.ports().iter().map(|&p| PORT_NAMES[p]).collect();
         match n.as_slice() {
@@ -286,7 +286,7 @@ pub enum Stage {
 pub enum Step {
     /// Send the port switch write.
     Write { port: usize, on: bool },
-    /// The run ended: done, canceled or stuck off ([`Run::stage`]).
+    /// The run ended: done, canceled, or stuck off ([`Run::stage`]).
     Ended,
 }
 
@@ -332,7 +332,7 @@ impl Run {
         self.stage
     }
 
-    /// The notice or a port switched off, back on or settling.
+    /// The notice or a port switched off, back on, or settling.
     pub fn active(&self) -> bool {
         matches!(
             self.stage,

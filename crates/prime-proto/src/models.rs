@@ -1,5 +1,5 @@
 //! The Anker Prime models this project knows of (protocol doc §2), how each
-//! one talks (§3–§6), how to recognise it from its advert (§3), and how far
+//! one talks (§3–§6), how to recognize it from its advert (§3), and how far
 //! this project supports it.
 //!
 //! **The rule:** a model that has not been tested on hardware never receives
@@ -18,7 +18,7 @@ use std::fmt;
 pub enum SupportLevel {
     /// Listed with its name; never connected to.
     DetectOnly,
-    /// The handshake and the status read only, labelled "Untested model:
+    /// The handshake and the status read only, labeled "Untested model:
     /// read only"; never a write.
     ReadOnlyUntested,
     /// Tested on hardware: status and the setting writes the app knows.
@@ -163,7 +163,7 @@ pub static MODELS: &[Model] = &[
     Model {
         code: "A2345",
         name: "Anker Prime Charger (250W)",
-        // Four USB-C and two USB-A (Anker's product page); status index 0-3 =
+        // Four USB-C and two USB-A (Anker's product page); status index 0–3 =
         // C1-C4, 4 = USB-A (§6.1). The second USB-A as record 6 is inferred.
         ports: &["C1", "C2", "C3", "C4", "A1", "A2"],
         transport: Transport::Gatt8c85,
@@ -178,7 +178,7 @@ pub static MODELS: &[Model] = &[
     Model {
         code: "A91B2",
         name: "Anker Prime Charging Station (240W)",
-        // Four USB-C, two USB-A and two switched AC outlets (Anker's product
+        // Four USB-C, two USB-A, and two switched AC outlets (Anker's product
         // page); the status has six USB port records (§6.1).
         ports: &["C1", "C2", "C3", "C4", "A1", "A2", "AC1", "AC2"],
         transport: Transport::Gatt8c85,
@@ -360,7 +360,7 @@ impl Advert {
 /// - A name prefix that belongs to one model identifies it (with `0xFF09`).
 /// - `0x2215` alone identifies the A1340, the only model known to use it.
 /// - Anything else with `0xFF09` is [`Advert::UnknownAnker`]: the A2345,
-///   A91B2, A120J and A25X7 advertise the same service, and their names are
+///   A91B2, A120J, and A25X7 advertise the same service, and their names are
 ///   unknown. A2687 firmware that advertises a generic name (public sources
 ///   report "Charging") also lands here; such a charger is identified from
 ///   the Anker account's device list instead.

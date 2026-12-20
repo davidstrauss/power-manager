@@ -1,4 +1,4 @@
-//! The sign-in dialog: email, password and region. The window owns the
+//! The sign-in dialog: email, password, and region. The window owns the
 //! request; the dialog only collects input and shows progress and errors.
 
 use adw::prelude::*;

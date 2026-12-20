@@ -1,4 +1,4 @@
-//! One port's card: output switch, state, voltage, current and power.
+//! One port's card: output switch, state, voltage, current, and power.
 
 use crate::model::PortView;
 use adw::prelude::*;

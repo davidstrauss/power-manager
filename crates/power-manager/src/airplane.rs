@@ -3,7 +3,7 @@
 //! NetworkManager reports. Pure logic; [`crate::wifi`] reads the networks.
 //!
 //! * Connected to an `auto = true` network (or one the user added as
-//!   automatic, in the airplane network editor or with the mark switch):
+//!   automatic, in the airplane network editor, or with the mark switch):
 //!   travel mode turns on, and turns off again on leaving that network.
 //! * An airplane network only in range, or connected to an `auto = false`
 //!   one: travel mode is offered, once per network per day.
@@ -35,7 +35,7 @@ pub fn builtin() -> Vec<Entry> {
 }
 
 /// A network name for matching: lower case, letters and digits only, so
-/// "United_Wi-Fi", "United Wi-Fi" and "unitedwifi" are the same.
+/// "United_Wi-Fi", "United Wi-Fi", and "unitedwifi" are the same.
 pub fn normalize(ssid: &str) -> String {
     ssid.chars()
         .filter(|c| c.is_alphanumeric())

@@ -10,7 +10,7 @@
 //! * the first refusal or unexpected read-back stops the run; everything
 //!   changed so far is then restored (newest first);
 //! * the power-cap step saves the stored custom profile (`AB`) first and
-//!   writes it back afterwards, so the user's own profile survives; the run
+//!   writes it back afterward, so the user's own profile survives; the run
 //!   reports whether `AB` ended as it was.
 
 use crate::{now, read_snapshot, send_write, Fail, Snapshot};

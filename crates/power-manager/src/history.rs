@@ -1,6 +1,6 @@
 //! Per-port power history for the charger page's chart: a ring buffer of the
 //! last ten minutes of 1 Hz readings, downsampling for drawing, the Y-axis
-//! scale and the summary statistics read out to screen readers. No GTK here;
+//! scale, and the summary statistics read out to screen readers. No GTK here;
 //! everything is unit-tested.
 
 use crate::model::ThisComputer;
@@ -402,7 +402,7 @@ pub fn age_text(age: f64) -> String {
     }
 }
 
-/// A value for the tooltip: "37.8 W", "Idle" or "No reading".
+/// A value for the tooltip: "37.8 W", "Idle", or "No reading".
 pub fn value_text(w: Option<f64>) -> String {
     match w {
         None => "No reading".into(),

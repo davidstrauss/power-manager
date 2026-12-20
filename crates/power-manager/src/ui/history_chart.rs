@@ -1,12 +1,12 @@
 //! The power history chart: one line per port plus the total over the last
 //! ten minutes, drawn with GSK paths.
 //!
-//! Identity never rests on colour alone: every series has its own dash
+//! Identity never rests on color alone: every series has its own dash
 //! pattern, the legend names each one (the "This Computer" port included),
 //! the line ends carry the short names where they do not collide, and the
-//! total is also a light wash under its line. Colours come from the GNOME
-//! palette, chosen and checked for colour-vision-deficiency separation on the
-//! light and dark card surfaces; text stays in the foreground colour.
+//! total is also a light wash under its line. Colors come from the GNOME
+//! palette, chosen and checked for color-vision-deficiency separation on the
+//! light and dark card surfaces; text stays in the foreground color.
 //!
 //! For screen readers the chart is an image with a name and a description
 //! (the summary, set by the window every ten seconds). The data is redrawn at
@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 /// The data is redrawn at most this often.
 const MIN_REDRAW: Duration = Duration::from_secs(1);
 
-/// Port colours, light style: GNOME blue 4, orange 4, green 5.
+/// Port colors, light style: GNOME blue 4, orange 4, green 5.
 const LIGHT: [u32; 3] = [0x1c71d8, 0xe66100, 0x26a269];
-/// Port colours, dark style: GNOME blue 2, orange 4, green 5.
+/// Port colors, dark style: GNOME blue 2, orange 4, green 5.
 const DARK: [u32; 3] = [0x62a0ea, 0xe66100, 0x26a269];
 
 /// Dash pattern per series (empty: solid): C1 solid, C2 dashed, C3 dotted,
@@ -35,7 +35,7 @@ const DASHES: [&[f32]; SERIES] = [&[], &[7.0, 4.0], &[0.1, 4.5], &[9.0, 3.0, 1.5
 const LINE_W: f32 = 2.0;
 pub(super) const KEY_W: f32 = 20.0;
 
-/// A port's line colour in the current style (shared with the load test
+/// A port's line color in the current style (shared with the load test
 /// chart, so a port looks the same in both).
 pub(super) fn port_color(port: usize) -> gdk::RGBA {
     let palette = if adw::StyleManager::default().is_dark() {

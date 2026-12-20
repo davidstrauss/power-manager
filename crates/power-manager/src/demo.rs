@@ -12,7 +12,7 @@
 //! Computer's Port" then runs the switch test on C1 and C2).
 //! It answers the UI's [`Cmd`]s with [`Event`]s like
 //! the real backend, but touches no Bluetooth, keyring, network,
-//! NetworkManager or saved settings: every write only changes the fake state
+//! NetworkManager, or saved settings: every write only changes the fake state
 //! in memory.
 
 use crate::airplane::{self, Matcher};

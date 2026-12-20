@@ -1,6 +1,6 @@
 //! The airplane network editor: the built-in in-flight network names, each
 //! of which can be switched off, and the user's own names, which can be
-//! added, edited and removed. Every change goes out through `on_change`;
+//! added, edited, and removed. Every change goes out through `on_change`;
 //! the window passes the saved lists back with [`AirplaneDialog::update`].
 
 use crate::airplane::{self, Entry, NameProblem, UserEntry, UserLists};

@@ -50,7 +50,7 @@ const fn telemetry(opcode: u16, why: &'static str) -> Entry {
 /// rates high or medium confidence (§13, §16): screen brightness `02 04`,
 /// screen-off time `02 03`, charging mode `02 06` (the AI and standard
 /// modes, and travel mode's custom profile; see [`app_sends`]), port on/off
-/// `02 07`, orientation `02 0B` and automatic rotation `02 0D`. Nothing else
+/// `02 07`, orientation `02 0B`, and automatic rotation `02 0D`. Nothing else
 /// can reach the charger.
 static EXTRA: [Entry; 8] = [
     telemetry(GET_ALL_INFO, "read: get all device info"),
@@ -79,7 +79,7 @@ pub const READ_ONLY_ALLOWLIST: Allowlist = Allowlist::new(&READ_ONLY_EXTRA);
 /// The firmware update's own list, used only for the session of a transfer
 /// the user confirmed by typing the serial number: the handshake, read all
 /// info, and the MCU path of the update (§7.4): condition check `00 89`,
-/// image start `00 63` and image data `00 64`. The app flashes no module
+/// image start `00 63`, and image data `00 64`. The app flashes no module
 /// image, so `00 2E`/`00 2F` are not on it; no setting write or bind is.
 static FIRMWARE_EXTRA: [Entry; 4] = [
     telemetry(GET_ALL_INFO, "read: get all device info"),
@@ -94,7 +94,7 @@ pub const FIRMWARE_ALLOWLIST: Allowlist = Allowlist::new(&FIRMWARE_EXTRA);
 
 /// The screen picture upload's own list, used only for the session of an
 /// upload the user started: the handshake, read all info, and the upload
-/// (§17): select `02 1F`, transfer start `02 20` and transfer data `02 21`.
+/// (§17): select `02 1F`, transfer start `02 20`, and transfer data `02 21`.
 /// The unverified on/off request `02 22` is not on it.
 static PICTURE_EXTRA: [Entry; 4] = [
     telemetry(GET_ALL_INFO, "read: get all device info"),
@@ -169,7 +169,7 @@ const LOST_AFTER: Duration = Duration::from_secs(20);
 
 #[derive(Debug)]
 pub enum Cmd {
-    /// Load the saved session, guest ID state and app state.
+    /// Load the saved session, guest ID state, and app state.
     Restore,
     SignIn {
         email: String,
@@ -474,7 +474,7 @@ struct FirmwareFound {
 }
 
 /// A firmware update or picture upload under way. No charger session runs
-/// beside it: writes, travel mode and the load test wait until it ends.
+/// beside it: writes, travel mode, and the load test wait until it ends.
 struct OpRunning {
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -1001,7 +1001,7 @@ impl Backend {
     /// Start the confirmed firmware update: the charger page's session ends,
     /// and a session with [`FIRMWARE_ALLOWLIST`] is opened for the transfer
     /// only. Refused unless the model is Supported and an update was
-    /// downloaded; the transfer's task checks serial, model and version
+    /// downloaded; the transfer's task checks serial, model, and version
     /// again on its own session.
     async fn install_firmware(&mut self, session: u64, typed_serial: String) {
         let Some(dir) = self.firmware.as_ref().and_then(|f| f.dir.clone()) else {
@@ -1406,9 +1406,9 @@ const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
 
 /// The firmware update itself, on a session of its own with
 /// [`FIRMWARE_ALLOWLIST`]: the files verified again, the serial typed and
-/// the charger's serial, model and version checked again on this session,
+/// the charger's serial, model, and version checked again on this session,
 /// the transfer (prime-ctl's driver), then the restart and the version read
-/// back. `Ok` only if the charger reports a new version afterwards.
+/// back. `Ok` only if the charger reports a new version afterward.
 async fn flash(
     addr: prime_ble::Address,
     user_id: &str,
@@ -2469,7 +2469,7 @@ mod tests {
             assert!(!ok(0x01, op), "{op:04x} with the handshake function");
         }
         // no legacy bind, no reset, no language, port priority, timers,
-        // protocol management, OTA or screensaver
+        // protocol management, OTA, or screensaver
         for op in [
             0x0023, 0x0201, 0x0202, 0x0205, 0x0208, 0x0209, 0x020C, 0x020F, 0x0210, 0x021D, 0x0220,
             0x0221, 0x0063, 0x0064, 0x0089, 0x0300,
@@ -2480,7 +2480,7 @@ mod tests {
         assert_eq!(ALLOWLIST.entries().count(), 15);
     }
 
-    /// The normal, read-only and firmware lists refuse every screensaver
+    /// The normal, read-only, and firmware lists refuse every screensaver
     /// request: only an upload's own session can send one.
     #[test]
     fn other_lists_refuse_screensaver() {
