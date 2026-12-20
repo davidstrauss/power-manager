@@ -4,10 +4,12 @@
 //! `charging-mode`, `screen-timeout`, `orientation` and `auto-rotate` write
 //! one setting and read it back; `power-cap` is an experimental custom
 //! profile write; `selftest` tries every new write and restores it.
-//! `guest-id` and `bind` support the experimental guest mode. See
+//! `guest-id` and `bind` support the experimental guest mode. `ota` is the
+//! firmware update (dry run by default; untested on hardware). See
 //! tools/prime-ctl/README.md.
 
 mod guest;
+mod ota;
 mod safety;
 mod selftest;
 
@@ -22,6 +24,7 @@ use prime_proto::settings::{
     ChargingMode, Choice, CustomPower, Orientation, Port, ScreenOffTime, Write,
 };
 use prime_proto::tlv::Tlv;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -178,7 +181,60 @@ enum Cmd {
         #[arg(long)]
         yes_rebind: bool,
     },
+    /// Firmware update for the A2687, UNTESTED ON HARDWARE. A dry run unless
+    /// --flash is given.
+    #[command(long_about = OTA_ABOUT)]
+    Ota {
+        #[command(flatten)]
+        target: Target,
+        /// Directory written by `anker-fw download` (with manifest.json).
+        #[arg(long, value_name = "DIR")]
+        firmware: PathBuf,
+        /// Check everything and print the plan; send no OTA frame (the default).
+        #[arg(long, conflicts_with = "flash")]
+        dry_run: bool,
+        /// Really flash. Asks you to type the charger's serial number first.
+        #[arg(long)]
+        flash: bool,
+        /// Allow an image that is not newer than the charger's firmware.
+        #[arg(long)]
+        allow_same_or_older: bool,
+        /// Also send a module (Wi-Fi/BLE chip) image, if the download has one.
+        #[arg(long, conflicts_with = "skip_module")]
+        include_module: bool,
+        /// Leave out a module image and send only the MCU image.
+        #[arg(long)]
+        skip_module: bool,
+    },
 }
+
+const OTA_ABOUT: &str = "\
+Firmware update for the Anker A2687 over Bluetooth (protocol doc §7.4).
+
+UNTESTED ON HARDWARE. The transfer follows an unverified description; a failed
+update can leave the charger unusable (bricked).
+
+Flow:
+  1. anker-fw login, anker-fw check <SN>, anker-fw download <SN>
+  2. prime-ctl ota <MAC> --firmware <DIR>            (dry run, the default)
+  3. prime-ctl ota <MAC> --firmware <DIR> --flash    (asks for the serial number)
+
+Every run first hashes each image again (size and MD5 from Anker's metadata).
+It refuses unless the download is for the connected charger's serial number,
+the image names the A2687, and its version is newer than the charger's
+(--allow-same-or-older overrides that last check).
+
+The dry run connects with a read-only allowlist: the handshake and one status
+read, then it prints the plan (images, sizes, packets, time). It does not
+send the 00 89 condition check, because it is not known to be read-only.
+
+--flash needs an interactive terminal: you type the charger's serial number
+to start. Keep the charger plugged in, unplug the devices on it, and do not
+close the program. Ctrl-C stops sending at once; no abort command is known,
+so the charger is left to time out.
+
+Exit codes: 0 = done (dry run: every check passed); 1 = refused, failed or
+cancelled; 2 = setup problem (files, Bluetooth).";
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -824,6 +880,28 @@ async fn main() -> ExitCode {
             a3,
             yes_rebind,
         } => cmd_bind(target, method, country, a3, yes_rebind).await,
+        Cmd::Ota {
+            target,
+            firmware,
+            dry_run: _,
+            flash,
+            allow_same_or_older,
+            include_module,
+            skip_module,
+        } => {
+            ota::cmd_ota(ota::OtaArgs {
+                target,
+                firmware,
+                flash,
+                allow_old: allow_same_or_older,
+                module: match (include_module, skip_module) {
+                    (true, _) => ota::ModuleChoice::Include,
+                    (_, true) => ota::ModuleChoice::Skip,
+                    _ => ota::ModuleChoice::Unset,
+                },
+            })
+            .await
+        }
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -949,6 +1027,47 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn ota_defaults_to_a_dry_run() {
+        let parse = |extra: &[&str]| {
+            let mut v = vec![
+                "prime-ctl",
+                "ota",
+                "AA:BB:CC:DD:EE:FF",
+                "--firmware",
+                "/firmware",
+                "--user-id",
+                "x",
+            ];
+            v.extend_from_slice(extra);
+            Cli::try_parse_from(v)
+        };
+        assert!(matches!(
+            parse(&[]).unwrap().cmd,
+            Cmd::Ota {
+                flash: false,
+                allow_same_or_older: false,
+                include_module: false,
+                skip_module: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["--dry-run"]).unwrap().cmd,
+            Cmd::Ota { flash: false, .. }
+        ));
+        assert!(matches!(
+            parse(&["--flash"]).unwrap().cmd,
+            Cmd::Ota { flash: true, .. }
+        ));
+        assert!(parse(&["--flash", "--dry-run"]).is_err());
+        assert!(parse(&["--include-module", "--skip-module"]).is_err());
+        assert!(
+            Cli::try_parse_from(["prime-ctl", "ota", "AA:BB:CC:DD:EE:FF", "--user-id", "x"])
+                .is_err()
+        );
     }
 
     #[test]

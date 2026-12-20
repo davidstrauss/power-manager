@@ -12,9 +12,16 @@
 //! * `bind` (needs `--yes-rebind`): the handshake, `02 00`, `02 0A` (bind
 //!   success) and `00 23` (legacy bind).
 //!
+//! * `ota` without `--flash` (the default dry run): the handshake and
+//!   `02 00`, nothing else ([`OTA_DRY_RUN`]).
+//! * `ota --flash`, after the serial number is typed at the prompt: the
+//!   handshake, `02 00` and the five firmware-update requests of §7.4
+//!   ([`OTA_FLASH`]). No other subcommand can reach this list.
+//!
 //! Never on any list: factory reset `02 01`, language `02 02`, port priority
-//! `02 05`, port timers `02 08`/`02 09`, protocol management `02 1D`, OTA,
-//! Wi-Fi provisioning and screensaver commands.
+//! `02 05`, port timers `02 08`/`02 09`, protocol management `02 1D`,
+//! Wi-Fi provisioning and screensaver commands. The OTA requests are on
+//! [`OTA_FLASH`] only.
 
 use prime_ble::allowlist::Entry;
 use prime_ble::Allowlist;
@@ -23,6 +30,7 @@ use prime_proto::opcodes::{
     BIND, BIND_SUCCESS, GET_ALL_INFO, SET_AUTO_ROTATE, SET_BRIGHTNESS, SET_CHARGING_MODE,
     SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
 };
+use prime_proto::ota;
 use prime_proto::settings::Write;
 
 const fn write(opcode: u16, why: &'static str) -> Entry {
@@ -69,6 +77,15 @@ static SELFTEST_EXTRA: [Entry; 6] = [
     WRITE_CHARGING_MODE,
 ];
 static BIND_EXTRA: [Entry; 3] = [READ_STATUS, WRITE_BIND_SUCCESS, WRITE_BIND_LEGACY];
+static OTA_DRY_RUN_EXTRA: [Entry; 1] = [READ_STATUS];
+static OTA_FLASH_EXTRA: [Entry; 6] = [
+    READ_STATUS,
+    write(ota::CHECK_CONDITIONS, "ota --flash: 00 89 condition check"),
+    write(ota::MODULE_START, "ota --flash: 00 2E module image start"),
+    write(ota::MODULE_DATA, "ota --flash: 00 2F module image data"),
+    write(ota::MCU_START, "ota --flash: 00 63 MCU image start"),
+    write(ota::MCU_DATA, "ota --flash: 00 64 MCU image data"),
+];
 
 pub const STATUS: Allowlist = Allowlist::new(&STATUS_EXTRA);
 pub const BRIGHTNESS: Allowlist = Allowlist::new(&BRIGHTNESS_EXTRA);
@@ -79,6 +96,10 @@ pub const ORIENTATION: Allowlist = Allowlist::new(&ORIENTATION_EXTRA);
 pub const AUTO_ROTATE: Allowlist = Allowlist::new(&AUTO_ROTATE_EXTRA);
 pub const SELFTEST: Allowlist = Allowlist::new(&SELFTEST_EXTRA);
 pub const BIND_LIST: Allowlist = Allowlist::new(&BIND_EXTRA);
+/// `ota` dry run: read-only, like `status`.
+pub const OTA_DRY_RUN: Allowlist = Allowlist::new(&OTA_DRY_RUN_EXTRA);
+/// `ota --flash` only, and only after the typed confirmation.
+pub const OTA_FLASH: Allowlist = Allowlist::new(&OTA_FLASH_EXTRA);
 
 /// The list of a single-setting subcommand.
 pub fn for_write(w: &Write) -> Allowlist {
@@ -212,6 +233,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// No list but `OTA_FLASH` lets a firmware-update request through, with
+    /// any function byte. The dry run's list is among those that refuse.
+    #[test]
+    fn only_ota_flash_allows_ota() {
+        for list in ALL.into_iter().chain([&OTA_DRY_RUN]) {
+            for op in ota::REQUESTS {
+                for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                    assert!(!ok(list, f, op), "{op:04X} fn {f:#04x}");
+                }
+            }
+        }
+        for op in ota::REQUESTS {
+            assert!(ok(&OTA_FLASH, FUNCTION_TELEMETRY, op), "{op:04X}");
+            assert!(
+                !ok(&OTA_FLASH, FUNCTION_SESSION, op),
+                "{op:04X} with fn 0x01"
+            );
+            assert!(!ok(&OTA_FLASH, 0x11, op), "{op:04X} with fn 0x11");
+        }
+    }
+
+    #[test]
+    fn ota_dry_run_is_read_only() {
+        let list = &OTA_DRY_RUN;
+        assert!(writes_in(list).is_empty());
+        assert!(ok(list, FUNCTION_TELEMETRY, GET_ALL_INFO));
+        for op in HANDSHAKE {
+            assert!(ok(list, FUNCTION_SESSION, op));
+        }
+        assert!(!ok(list, FUNCTION_TELEMETRY, BIND_SUCCESS));
+        assert!(!ok(list, FUNCTION_SESSION, BIND));
+        assert_eq!(list.entries().count(), 8);
+    }
+
+    /// The flash list adds the OTA requests and nothing else: no setting
+    /// write, no bind, nothing from the never-list besides OTA.
+    #[test]
+    fn ota_flash_adds_only_ota() {
+        let list = &OTA_FLASH;
+        assert!(writes_in(list).is_empty());
+        assert!(!ok(list, FUNCTION_TELEMETRY, BIND_SUCCESS));
+        assert!(!ok(list, FUNCTION_SESSION, BIND));
+        assert!(ok(list, FUNCTION_TELEMETRY, GET_ALL_INFO));
+        for op in NEVER.into_iter().filter(|op| !ota::REQUESTS.contains(op)) {
+            for f in [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11] {
+                assert!(!ok(list, f, op), "{op:04X} fn {f:#04x}");
+            }
+        }
+        // A1340 OTA (00 8A/8C) is not ours either.
+        assert!(!ok(list, FUNCTION_TELEMETRY, 0x008A));
+        assert!(!ok(list, FUNCTION_TELEMETRY, 0x008C));
+        assert_eq!(list.entries().count(), 7 + 1 + ota::REQUESTS.len());
     }
 
     #[test]

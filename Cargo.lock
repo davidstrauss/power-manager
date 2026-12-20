@@ -2117,6 +2117,7 @@ dependencies = [
  "prime-ble",
  "prime-proto",
  "rand 0.8.8",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

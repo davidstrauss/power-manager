@@ -252,6 +252,11 @@ impl Session {
         &self.info
     }
 
+    /// The link's ATT MTU. One write carries at most `att_mtu() - 3` bytes.
+    pub fn att_mtu(&self) -> usize {
+        self.link.mtu()
+    }
+
     /// Status of the `00 27` reply, if one came. Not a success only when
     /// [`ConnectOptions::tolerate_identity_refusal`] was set.
     pub fn identity_status(&self) -> Option<BleStatus> {

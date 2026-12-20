@@ -213,6 +213,11 @@ impl Link {
             .map_err(|e| Error::Bluetooth(format!("GATT write failed: {e}")))
     }
 
+    /// The negotiated ATT MTU (23 if BlueZ did not report one).
+    pub(crate) fn mtu(&self) -> usize {
+        self.mtu
+    }
+
     pub(crate) async fn close(&self) {
         let _ = self.device.disconnect().await;
     }
