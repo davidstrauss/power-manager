@@ -9,7 +9,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 out=docs/screenshots
-bin=target/debug/power-manager
+bin=${CARGO_TARGET_DIR:-target}/debug/power-manager
 
 cargo build -p power-manager
 mkdir -p "$out"
