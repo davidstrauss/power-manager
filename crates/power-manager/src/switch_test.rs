@@ -200,7 +200,7 @@ pub fn plan(
     }
 }
 
-/// What the switch-test row offers while no port is labelled.
+/// What the switch-test row offers while no port is labeled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Offer {
     #[default]
@@ -211,11 +211,11 @@ pub enum Offer {
     Unavailable(Refusal),
 }
 
-/// The offer for what is shown (`labelled`: a port is labelled, or a test
+/// The offer for what is shown (`labeled`: a port is labeled, or a test
 /// runs) and the plan. Not being on external power is said elsewhere.
-pub fn offer(labelled: bool, plan: Plan) -> Offer {
+pub fn offer(labeled: bool, plan: Plan) -> Offer {
     match plan {
-        _ if labelled => Offer::None,
+        _ if labeled => Offer::None,
         Plan::Auto(o) | Plan::Ask(o) => Offer::Find(o),
         Plan::Refused(Refusal::NotOnExternal) | Plan::NoCandidate => Offer::None,
         Plan::Refused(r) => Offer::Unavailable(r),
@@ -237,8 +237,8 @@ pub enum PortResult {
     /// It no longer supplied power (or was switched off) when its turn
     /// came.
     Skipped,
-    /// Cancelled while it was off.
-    Cancelled,
+    /// Canceled while it was off.
+    Canceled,
 }
 
 /// How a run ended.
@@ -275,7 +275,7 @@ pub enum Stage {
         since: Instant,
     },
     Done(Outcome),
-    Cancelled,
+    Canceled,
     /// Switching it back on never confirmed: the port is off.
     StuckOff(usize),
 }
@@ -285,7 +285,7 @@ pub enum Stage {
 pub enum Step {
     /// Send the port switch write.
     Write { port: usize, on: bool },
-    /// The run ended: done, cancelled or stuck off ([`Run::stage`]).
+    /// The run ended: done, canceled or stuck off ([`Run::stage`]).
     Ended,
 }
 
@@ -305,7 +305,7 @@ pub struct Run {
     off_seen: bool,
     /// When the charger last reported the port under test on.
     on_seen: Option<Instant>,
-    cancelled: bool,
+    canceled: bool,
 }
 
 impl Run {
@@ -322,7 +322,7 @@ impl Run {
             results: [PortResult::Untested; PORT_COUNT],
             off_seen: false,
             on_seen: None,
-            cancelled: false,
+            canceled: false,
         }
     }
 
@@ -438,7 +438,7 @@ impl Run {
                     None
                 }
             }
-            Stage::Done(_) | Stage::Cancelled | Stage::StuckOff(_) => None,
+            Stage::Done(_) | Stage::Canceled | Stage::StuckOff(_) => None,
         }
     }
 
@@ -457,8 +457,8 @@ impl Run {
             self.stage = Stage::Done(Outcome::Confirmed(p));
             return Some(Step::Ended);
         }
-        if self.cancelled {
-            self.stage = Stage::Cancelled;
+        if self.canceled {
+            self.stage = Stage::Canceled;
             return Some(Step::Ended);
         }
         self.begin_next(now, status, power)
@@ -504,20 +504,20 @@ impl Run {
             .find(|&p| matches!(self.results[p], PortResult::Dropped(_)))
     }
 
-    /// The user cancelled: a port that is off goes back on at once.
+    /// The user canceled: a port that is off goes back on at once.
     pub fn cancel(&mut self, now: Instant) -> Option<Step> {
         match self.stage {
             Stage::Starting => {
-                self.stage = Stage::Cancelled;
+                self.stage = Stage::Canceled;
                 Some(Step::Ended)
             }
             Stage::Off { port, .. } => {
-                self.cancelled = true;
-                self.results[port] = PortResult::Cancelled;
+                self.canceled = true;
+                self.results[port] = PortResult::Canceled;
                 Some(self.restore(port, now))
             }
             Stage::Restoring { .. } | Stage::Settling { .. } => {
-                self.cancelled = true;
+                self.canceled = true;
                 None
             }
             _ => None,
@@ -627,7 +627,7 @@ impl SwitchView {
                 format!("{} powers this laptop · confirmed", PORT_NAMES[p])
             }
             Stage::Done(_) => "Not detected".into(),
-            Stage::Cancelled => "Cancelled: not detected".into(),
+            Stage::Canceled => "Canceled: not detected".into(),
             Stage::StuckOff(p) => format!("{} is still off", PORT_NAMES[p]),
         }
     }
@@ -682,7 +682,7 @@ impl SwitchView {
                 PORT_NAMES[p]
             ),
             Stage::Done(Outcome::Stopped(r)) => r.text(),
-            Stage::Cancelled => "Every port is back on. No port is labelled.".into(),
+            Stage::Canceled => "Every port is back on. No port is labeled.".into(),
             Stage::StuckOff(p) => format!(
                 "Switching it back on didn't work. Turn it on here or with Port {}'s switch.",
                 PORT_NAMES[p]
@@ -717,7 +717,7 @@ impl SwitchView {
             PortResult::NoDrop => "This laptop stayed on external power with it off".into(),
             PortResult::Unclear => "The charger didn't report it off".into(),
             PortResult::Skipped => "Skipped: it no longer supplied power".into(),
-            PortResult::Cancelled => "Cancelled while it was off".into(),
+            PortResult::Canceled => "Canceled while it was off".into(),
         }
     }
 
@@ -1071,14 +1071,14 @@ pub(crate) mod tests {
     }
 
     /// Cancel: in the notice nothing is switched; with a port off it goes
-    /// straight back on and the run ends cancelled once confirmed.
+    /// straight back on and the run ends canceled once confirmed.
     #[test]
     fn cancel() {
         let t0 = Instant::now();
         let st = status([60.0, 0.0, 0.0]);
         let mut r = Run::new(PortOrder::new(&[0]), true, t0);
         assert_eq!(r.cancel(ms(t0, 500)), Some(Step::Ended));
-        assert_eq!(r.stage(), Stage::Cancelled);
+        assert_eq!(r.stage(), Stage::Canceled);
         assert_eq!(r.tick(ms(t0, 3000), &st, &plugged()), None);
 
         let mut r = Run::new(PortOrder::new(&[0, 1]), false, t0);
@@ -1090,7 +1090,7 @@ pub(crate) mod tests {
         r.observe(ms(t0, 1300), &switch_report(0, true));
         r.tick(ms(t0, 1300), &st, &plugged());
         assert_eq!(r.tick(ms(t0, 1500), &st, &plugged()), Some(Step::Ended));
-        assert_eq!(r.stage(), Stage::Cancelled, "C2 is never switched off");
+        assert_eq!(r.stage(), Stage::Canceled, "C2 is never switched off");
     }
 
     /// The next port is skipped when it stopped supplying power, and the

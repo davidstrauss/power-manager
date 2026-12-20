@@ -358,7 +358,7 @@ mod imp {
         pub switch_view: Cell<Option<SwitchView>>,
         /// The status row shows the switch test (else the load test).
         pub showing_switch: Cell<bool>,
-        /// What the switch test offers while no port is labelled.
+        /// What the switch test offers while no port is labeled.
         pub switch_offer: Cell<Offer>,
         /// A port the switch test left switched off, until the charger
         /// reports it on again.
@@ -1129,7 +1129,7 @@ impl Window {
             );
             if v.stuck().is_some() {
                 imp.switch_button.grab_focus();
-            } else if v.stage == crate::switch_test::Stage::Cancelled {
+            } else if v.stage == crate::switch_test::Stage::Canceled {
                 imp.test_status_row.grab_focus();
             }
         }
@@ -1157,7 +1157,7 @@ impl Window {
             ));
             button.set_label(&format!("_Turn {name} Back On"));
             button.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Turn {name} back on"
+                "Turn {name} Back On"
             ))]);
             button.set_visible(true);
             button.set_sensitive(imp.conn.borrow().as_ref().is_some_and(|c| c.is_live()));
@@ -1183,7 +1183,7 @@ impl Window {
                 });
                 button.set_label("_Find");
                 button.update_property(&[gtk::accessible::Property::Label(
-                    "Find this computer's port",
+                    "Find This Computer's Port",
                 )]);
                 button.set_visible(true);
                 button.set_sensitive(true);

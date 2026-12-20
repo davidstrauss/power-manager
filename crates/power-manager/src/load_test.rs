@@ -32,7 +32,7 @@
 //!
 //! The confidence is `max(r, 0) × min(rise / 5 W, 1) × steps risen / 3`: a
 //! port needs a clean, large rise that comes and goes with every step to
-//! score high. A port is labelled only at [`LABEL_AT`] (80 %) or more, and
+//! score high. A port is labeled only at [`LABEL_AT`] (80 %) or more, and
 //! only when no other port reaches [`RIVAL_AT`] (50 %). Missing even one step
 //! caps the confidence at 67 %, so a label always means all three steps.
 //!
@@ -71,7 +71,7 @@ pub const STEP_NOISE_FACTOR: f64 = 2.0;
 const SLACK: f64 = 0.05;
 /// Readings under this are an idle port.
 pub const IDLE_WATTS: f64 = 0.5;
-/// The confidence a port needs to be labelled "This Computer".
+/// The confidence a port needs to be labeled "This Computer".
 pub const LABEL_AT: f64 = 0.80;
 /// Another port at this confidence or more makes the test inconclusive.
 pub const RIVAL_AT: f64 = 0.50;
@@ -624,7 +624,7 @@ impl RunView {
                 self.scores[p].percent()
             ),
             Stage::Done(_) => "Not detected".into(),
-            Stage::Cancelled => "Cancelled: not detected".into(),
+            Stage::Cancelled => "Canceled: not detected".into(),
         }
     }
 
@@ -821,7 +821,7 @@ pub(crate) mod tests {
     }
 
     /// The real run's ±10 W of noise and no response: inconclusive with
-    /// every lag, and nothing is labelled.
+    /// every lag, and nothing is labeled.
     #[test]
     fn real_t16_run_is_inconclusive() {
         let (samples, intervals) = t16_run();
@@ -919,7 +919,7 @@ pub(crate) mod tests {
     }
 
     /// On mains power, but no port moves with the load (this computer is on
-    /// another charger): nothing is labelled.
+    /// another charger): nothing is labeled.
     #[test]
     fn no_port_changing() {
         let s = scores_of(|p, _, i| {
@@ -1124,7 +1124,7 @@ pub(crate) mod tests {
         v.attempt = 2;
         assert!(!v.retries());
         v.stage = Stage::Cancelled;
-        assert_eq!(v.headline(), "Cancelled: not detected");
+        assert_eq!(v.headline(), "Canceled: not detected");
         v.stage = Stage::Starting;
         v.attempt = 2;
         assert_eq!(v.headline(), "Trying once more");

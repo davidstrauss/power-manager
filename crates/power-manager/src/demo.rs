@@ -1031,7 +1031,7 @@ impl Demo {
         }
     }
 
-    /// Offer the switch test while no port is labelled, as the real
+    /// Offer the switch test while no port is labeled, as the real
     /// session does.
     fn update_offer(&mut self) {
         let Some(s) = self.session.as_mut() else {

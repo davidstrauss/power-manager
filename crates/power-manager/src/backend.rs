@@ -355,12 +355,12 @@ pub enum ChargerEvent {
     /// What is known about which port powers this computer.
     ThisComputer(Placement),
     /// The "this computer" load test: sent when it starts, with every
-    /// reading and step during it, and when it finishes or is cancelled.
+    /// reading and step during it, and when it finishes or is canceled.
     LoadTest(Box<RunView>),
     /// The switch test: sent when it starts, at each step, and when it
     /// ends.
     SwitchTest(SwitchView),
-    /// What the switch test offers while no port is labelled.
+    /// What the switch test offers while no port is labeled.
     SwitchOffer(Offer),
     /// Where travel mode stands on this charger.
     Travel(TravelView),
@@ -1994,7 +1994,7 @@ impl Detection {
     }
 
     /// Offer the switch test (or say why it can't run) while no port is
-    /// labelled.
+    /// labeled.
     fn update_offer(&mut self, send: &impl Fn(ChargerEvent)) {
         let plan = switch_test::plan(
             &self.status,
@@ -2140,7 +2140,7 @@ impl Detection {
         self.apply(a, 1, send);
     }
 
-    /// The user cancelled: the load stops at once, and a port the switch
+    /// The user canceled: the load stops at once, and a port the switch
     /// test switched off goes back on (the write returned).
     fn cancel(&mut self, send: &impl Fn(ChargerEvent)) -> Option<Write> {
         self.load = None;

@@ -5,7 +5,7 @@
 //! charging or full)? On battery it is not on this charger: no port is shown,
 //! no load test runs, and the port remembered for this charger is dropped.
 //! On external power it may still be on another charger, so a port is
-//! labelled only from a test:
+//! labeled only from a test:
 //!
 //! * the **switch test** ([`crate::switch_test`]), the primary one: a port
 //!   switched off for about a second, and this computer seen going onto
@@ -149,7 +149,7 @@ pub fn read_power(dir: &Path) -> PowerState {
     s
 }
 
-/// Why no port is labelled although this computer is on external power.
+/// Why no port is labeled although this computer is on external power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss {
     /// No port changed with the load.
@@ -158,7 +158,7 @@ pub enum Miss {
     Weak { port: usize, percent: u8 },
     /// Two ports changed with the load.
     Several(usize, usize),
-    /// The user cancelled the test.
+    /// The user canceled the test.
     Cancelled,
     /// The battery is too low for an automatic test.
     LowBattery,
@@ -191,7 +191,7 @@ pub enum Placement {
     OnBattery,
     /// On external power, but no port of this charger delivers any.
     NoPortInUse,
-    /// On external power; no port could be labelled.
+    /// On external power; no port could be labeled.
     NotDetected(Miss),
     /// A test found this port.
     Port(ThisComputer),
@@ -250,7 +250,7 @@ pub struct Detector {
     retried: bool,
     /// A test is due but was held back.
     pending: bool,
-    /// The user cancelled a test: no automatic one until they ask.
+    /// The user canceled a test: no automatic one until they ask.
     cancelled: bool,
 }
 
@@ -356,7 +356,7 @@ impl Detector {
             if power.maybe_external() {
                 return Action::Nothing;
             }
-            // Unplugged during the test: it ends, and nothing is labelled.
+            // Unplugged during the test: it ends, and nothing is labeled.
             self.testing = false;
         }
         let active = active_ports(status);
@@ -491,7 +491,7 @@ impl Detector {
         }
     }
 
-    /// A switch test ended (`view.stage` is done, cancelled or stuck off).
+    /// A switch test ended (`view.stage` is done, canceled or stuck off).
     /// `status` and `power` are as they are now, so the ports it switched
     /// and this computer's trip onto battery are not taken for changes.
     pub fn on_switch_result(
@@ -535,7 +535,7 @@ impl Detector {
         self.show(Placement::NotDetected(miss))
     }
 
-    /// The user cancelled the load test (a switch test is cancelled by the
+    /// The user canceled the load test (a switch test is canceled by the
     /// session, and reports through [`Detector::on_switch_result`]).
     pub fn on_cancel(&mut self) -> Action {
         if !self.testing {
@@ -600,7 +600,7 @@ pub fn port_basis(t: &ThisComputer, now_unix: u64) -> String {
     s
 }
 
-/// Why nothing is labelled, as a sentence.
+/// Why nothing is labeled, as a sentence.
 pub fn miss_text(m: &Miss) -> String {
     match *m {
         Miss::NoChange => format!(
@@ -618,7 +618,7 @@ pub fn miss_text(m: &Miss) -> String {
             PORT_NAMES[a.min(b)],
             PORT_NAMES[a.max(b)]
         ),
-        Miss::Cancelled => "The check was cancelled.".into(),
+        Miss::Cancelled => "The check was canceled.".into(),
         Miss::LowBattery => {
             format!("The battery is below {LOW_BATTERY}%, so the check waits.")
         }
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(d.on_status(&busy, &BATTERY, t0), Action::Nothing);
         // Back on mains: the cached port is gone, so it tests again.
         assert_eq!(d.on_status(&busy, &MAINS, t0), Action::Test);
-        // Unplugged during the test: it ends with nothing labelled.
+        // Unplugged during the test: it ends with nothing labeled.
         assert_eq!(
             d.on_status(&busy, &BATTERY, t0),
             Action::Show(Placement::OnBattery)
@@ -833,7 +833,7 @@ mod tests {
     }
 
     /// On mains, nothing in use, or nothing following the load: nothing
-    /// is labelled, and no single busy port is ever guessed.
+    /// is labeled, and no single busy port is ever guessed.
     #[test]
     fn on_mains_without_a_match() {
         let t0 = Instant::now();
@@ -890,7 +890,7 @@ mod tests {
         );
     }
 
-    /// One port clearly matching is labelled with its confidence, kept
+    /// One port clearly matching is labeled with its confidence, kept
     /// while in use, and remembered for the next session.
     #[test]
     fn one_port_clearly_matching() {
@@ -1047,7 +1047,7 @@ mod tests {
     #[test]
     fn real_t16_case() {
         let t0 = Instant::now();
-        // The load test with their real readings: nothing labelled.
+        // The load test with their real readings: nothing labeled.
         let (samples, intervals) = t16_run();
         let s = score(&samples, &intervals);
         let mut d = Detector::new(true, None);
@@ -1178,7 +1178,7 @@ mod tests {
         ));
     }
 
-    /// A port that never comes back on is reported, and cancelling counts
+    /// A port that never comes back on is reported, and canceling counts
     /// as a cancel.
     #[test]
     fn switch_test_stuck_and_cancelled() {
