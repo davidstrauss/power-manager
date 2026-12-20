@@ -5,3 +5,9 @@
 
 # Firmware images downloaded by anker-fw (Anker's binaries; never commit)
 /firmware/
+
+# Android bug reports and Bluetooth captures (personal data; never commit)
+*.zip
+*.btsnoop
+btsnoop_hci.log*
+/captures/
