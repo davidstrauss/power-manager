@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/prime-proto", "crates/prime-probe", "crates/anker-cloud", "crates/anker-fw"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+prime-proto = { path = "crates/prime-proto" }
+aes = "0.8"
+aes-gcm = "0.10"
+cbc = "0.1"
+p256 = { version = "0.13", features = ["ecdh"] }
+rand = "0.8"
+hex = "0.4"
+bluer = { version = "0.17.4", features = ["bluetoothd"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "sync"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+uuid = "1"

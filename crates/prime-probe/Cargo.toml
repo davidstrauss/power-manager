@@ -1,0 +1,17 @@
+[package]
+name = "prime-probe"
+description = "Read-only BLE handshake probe for Anker Prime chargers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+prime-proto.workspace = true
+bluer.workspace = true
+tokio.workspace = true
+clap.workspace = true
+futures.workspace = true
+uuid.workspace = true
+hex.workspace = true
+rand.workspace = true

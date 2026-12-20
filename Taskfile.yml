@@ -1,6 +1,22 @@
 version: '3'
 
 tasks:
+  probe:build:
+    desc: Build the prime-probe BLE handshake probe (read-only)
+    cmds:
+      - cargo build -p prime-probe
+
+  test:
+    desc: Run all workspace tests
+    cmds:
+      - cargo test --workspace
+
+  lint:
+    desc: Clippy (warnings are errors) and rustfmt check for the workspace
+    cmds:
+      - cargo clippy --workspace -- -D warnings
+      - cargo fmt --check
+
   fw:build:
     desc: Build the anker-fw firmware lookup/download CLI (read-only; never flashes)
     cmds:

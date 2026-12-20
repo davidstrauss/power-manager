@@ -1,0 +1,17 @@
+[package]
+name = "prime-proto"
+description = "Anker Prime charger BLE protocol: ZX frames, TLVs, fragmentation and session crypto (no BLE dependency)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+aes-gcm.workspace = true
+cbc.workspace = true
+p256.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+rand.workspace = true

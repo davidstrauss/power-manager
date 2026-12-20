@@ -1,0 +1,14 @@
+# Keep the image build context small and free of vendor/private data:
+# downloaded firmware, captures and phone bug
+# reports must never enter an image.
+target
+.git
+.task
+.devcontainer
+firmware
+*.zip
+**/*.zip
+*.btsnoop
+**/*.btsnoop
+*.log
+**/*.log
