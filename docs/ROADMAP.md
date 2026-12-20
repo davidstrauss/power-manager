@@ -29,12 +29,18 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 In order:
 
 1. **More A2687 settings** *(built; awaiting hardware test)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
-2. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
+2. **Travel mode:** keeps the charger under an airplane outlet's limit. Many in-seat outlets allow about 75 W and cut power when that's exceeded. The charger has no total-power setting, so travel mode sets per-port limits through the custom charging profile (protocol doc §16):
+   - **Two settings:** the laptop amount (default 45 W) and the total budget (default 65 W). The laptop amount must be between 15 W and the budget; the budget is at most 160 W.
+   - **Laptop port** (the "This Computer" port): gets the laptop amount.
+   - **Other ports:** whatever is left (budget minus laptop) is split evenly between the non-laptop ports that are switched on. A port switched off gets 0 W, and the remaining one gets the whole remainder.
+   - **Rounding:** each port is either 0 W or 15–140 W. If an even split would put a port under 15 W, the remainder goes to one port: the one in use, or else the lowest-numbered. The total never exceeds the budget.
+   - **No laptop port detected:** the whole budget is split between the ports switched on.
+   - **Recalculated** when a port is switched on or off, or when the "This Computer" port changes.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
    - **SSID list:** a built-in starter list of 21 major in-flight network names ([airplane-ssids.toml](../crates/power-manager/data/airplane-ssids.toml)), matched ignoring case and punctuation. Generic names such as "Panasonic" only ever offer travel mode. The list is editable, plus "Mark this network as an airplane".
    - **Needs:**
-     - the power-cap write from item 1;
+     - the custom-profile write from item 1, confirmed on hardware (the mode value is 2 or 4; sources disagree);
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
      - the Background portal.
 3. **Port history:** a short graph of per-port power on the charger page.
