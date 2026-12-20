@@ -16,6 +16,7 @@ pub mod frag;
 pub mod frame;
 pub mod handshake;
 pub mod opcodes;
+pub mod ota;
 pub mod reply;
 pub mod requests;
 pub mod settings;

@@ -10,6 +10,7 @@ publish.workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
 cbc.workspace = true
+md-5 = "0.10"
 p256.workspace = true
 rand.workspace = true
 
