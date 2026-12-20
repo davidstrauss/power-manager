@@ -307,12 +307,12 @@
                                 <child>
                                   <object class="AdwPreferencesGroup">
                                     <property name="title">Charging</property>
+                                    <property name="description">Intelligent shares power by what each device needs; Standard splits it between the ports in a fixed way.</property>
                                     <child>
                                       <object class="AdwComboRow" id="charging_mode_row">
                                         <property name="title">Charging _Mode</property>
                                         <property name="use-underline">True</property>
-                                        <property name="subtitle">Intelligent shares power by what each device needs; Standard splits it between the ports in a fixed way. Changing it may briefly interrupt charging.</property>
-                                        <property name="subtitle-lines">0</property>
+                                        <property name="subtitle">Changing it briefly interrupts charging</property>
                                         <property name="sensitive">False</property>
                                       </object>
                                     </child>
