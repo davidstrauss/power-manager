@@ -25,13 +25,15 @@ The app never sends anything to a model that has not been tested. Other Anker de
 ## Screenshots
 
 <p>
-  <img src="docs/screenshots/charger-light.png" width="49%" alt="Power Manager's charger page in the light style: the laptop on port C1, marked as this computer, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port">
+  <img src="docs/screenshots/charger-light.png" width="49%" alt="Power Manager's charger page in the light style: the laptop on port C1, marked as this computer with a 96% match from a load test two minutes ago, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port">
   <img src="docs/screenshots/charger-dark.png" width="49%" alt="The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph">
 </p>
 
 <img src="docs/screenshots/travel-mode.png" width="640" alt="Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row">
 
 <img src="docs/screenshots/airplane-networks.png" width="560" alt="The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch">
+
+<img src="docs/screenshots/this-computer-detection.png" width="640" alt="Finding which port powers this computer, in step 2 of 3: a banner says the processor is busy and fans may spin up, with a Cancel button; a chart shows each port's change in watts against shaded bands for the processor's busy steps, with C1 rising about 7 W during the first step and again as the second begins while C2 and C3 stay flat; below, C1 at a 33% match so far, C2 at 0%, C3 idle, and a row to stop doing this automatically">
 
 The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
 
