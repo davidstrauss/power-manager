@@ -5,7 +5,7 @@ A GNOME app (Rust, GTK4, libadwaita), shipped as a Flatpak, for monitoring and c
 - live per-port voltage, current and power;
 - brightness, port on/off, charging mode, screen-off time, orientation and automatic rotation;
 - automatic detection of which port powers this computer;
-- experimental, not yet tested on a charger: firmware updates and a custom screen picture.
+- experimental, not yet tested on a charger: firmware updates and a custom screen picture, either a picture file or a lost-and-found contact card with a QR code.
 
 You can sign in with your Anker account, or use it without one (guest mode).
 
@@ -33,9 +33,13 @@ The app never sends anything to a model that has not been tested. Other Anker de
 |:---:|:---:|
 | ![Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row](docs/screenshots/travel-mode.png) | ![The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch](docs/screenshots/airplane-networks.png) |
 
-| Finding this computer's port | Screen picture |
+| Chargers | Finding this computer's port |
 |:---:|:---:|
-| ![Finding This Computer's Port, after the switch test with the laptop alone on the charger: a check mark and C1 powers this laptop, confirmed, because the laptop went onto battery a fraction of a second after C1 was switched off and C1 is back on, with a Check Again button and a close button for the group; below, Details and a row to stop doing this automatically, and in the Charger group This Computer's Port reads C1, confirmed, checked just now](docs/screenshots/this-computer-detection.png) | ![The Screen Picture group: an experimental note, the chosen file Sunset.bmp with a Choose Picture button, Fit set to Crop to Square, a 240 by 240 preview of a sunset over hills as the charger will show it (a 7 kB JPEG), and an Upload to Charger button with the note that it replaces the oldest of the charger's four pictures](docs/screenshots/screen-picture.png) |
+| ![The Chargers page: the Anker account demo@example.com with its Prime Charger (160W), an A2687 in Bluetooth range; below, the preferences Detect This Computer's Port and Show Power History, both on, and the Travel Mode group with Run in Background off and Airplane Networks, all 21 built-in names on](docs/screenshots/chargers.png) | ![Finding This Computer's Port, after the switch test with the laptop alone on the charger: a check mark and C1 powers this laptop, confirmed, because the laptop went onto battery a fraction of a second after C1 was switched off and C1 is back on, with a Check Again button and a close button for the group; below, Details and a row to stop doing this automatically, and in the Charger group This Computer's Port reads C1, confirmed, checked just now](docs/screenshots/this-computer-detection.png) |
+
+| Screen picture | Contact card |
+|:---:|:---:|
+| ![The Screen Picture group: an experimental note, the source set to Picture File, the chosen file Sunset.bmp with a Choose Picture button, Fit set to Crop to Square, a 240 by 240 preview of a sunset over hills as the charger will show it (a 7 kB JPEG), and an Upload to Charger button with the note that it replaces the oldest of the charger's four pictures](docs/screenshots/screen-picture.png) | ![The Screen Picture group with the source set to Contact Card: the heading If Found, Please Contact, the name Alex Example, the email alex@example.com, and the phone number +1 555 0100, each shown as text; below, a 240 by 240 preview with the heading, the name in large type, the email and phone, and a QR code that adds Alex as a contact (QR code version 5-L, 4 px per module), the note to scan the preview with a phone's camera before uploading, and an Upload to Charger button](docs/screenshots/contact-card.png) |
 
 | Firmware update in progress | Firmware update confirmation |
 |:---:|:---:|

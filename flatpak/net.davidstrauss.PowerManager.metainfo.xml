@@ -61,7 +61,11 @@
     </screenshot>
     <screenshot>
       <caption>Choosing a picture for the charger's screen (experimental), with a preview</caption>
-      <image type="source" width="640" height="670">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/screen-picture.png</image>
+      <image type="source" width="640" height="708">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/screen-picture.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A lost-and-found contact card for the charger's screen, with a QR code that adds you as a contact</caption>
+      <image type="source" width="640" height="900">https://raw.githubusercontent.com/davidstrauss/power-manager/main/docs/screenshots/contact-card.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>

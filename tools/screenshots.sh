@@ -65,7 +65,9 @@ shot firmware-install.png 1 install firmware 640x900 light 7
 # The fake update, about 40% sent.
 shot firmware-update.png 1 updating firmware 640x560 light 13
 # The screen picture group with the demo's sample picture chosen.
-shot screen-picture.png 1 picture picture 640x670 light 7
+shot screen-picture.png 1 picture picture 640x708 light 7
+# The contact card from the demo's made-up details, with its preview.
+shot contact-card.png 1 contact-card picture 640x900 light 7
 
 if command -v oxipng >/dev/null; then
   oxipng -q -o 4 --strip safe "$out"/*.png
