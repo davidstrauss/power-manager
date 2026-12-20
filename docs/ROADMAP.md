@@ -52,10 +52,12 @@ In order:
      - an editor for the SSID list beyond marking the current network.
 3. **Port history** *(built; awaiting a look in the app)*: a short graph of per-port power on the charger page.
 4. **Firmware check without sign-in** *(built in `e3b985f`: Anker accepts guest checks but returned empty answers for the A2687; awaiting a guest-versus-signed-in comparison)*: find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
-5. **Firmware updates:**
+5. **Firmware updates** *(built in `5d13d3f` and `d8ddd78`, CLI only; untested on hardware)*:
    - check and download through `anker-cloud`; sign-in is required unless item 4 finds a way around it;
    - the BLE transfer from protocol doc §7.4;
    - flash one charger first, behind an explicit warning.
+   - **As built:** `prime_proto::ota` (the §7.4 messages and a transfer state machine, unit-tested against a simulated charger) and `prime-ctl ota` ([tools/prime-ctl/](../tools/prime-ctl/README.md#firmware-update-ota-untested-on-hardware)). It takes an `anker-fw download` directory, hashes the images again, checks serial, model and version, and does a dry run unless given `--flash` and the serial number typed at a prompt. Several details of the transfer are guesses (protocol doc §7.7); the open questions are in §7.6.
+   - **Next:** a dry run against the charger, then the first flash when Anker offers an update. The app gets a firmware-update UI only after the first successful CLI flash.
 6. **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
 7. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
 

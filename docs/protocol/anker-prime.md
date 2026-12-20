@@ -443,6 +443,13 @@ Sequence:
    - Then wait the reboot time and reconnect.
    - Which of `0x63`/`0x64` is start and which data is the likeliest reading, not certain.
 
+Clarifications (from working through the sequence above; none checked on a device):
+
+- **Final push opcode.** This section says the result arrives as `04 06`; §6.1 lists `03 06` as the A2345's "OTA progress" push. Which one the A2687 sends is unknown; accept both. (Unverified)
+- **CRC-32/XZ** has the same parameters as the common zlib/PNG CRC-32 (reflected polynomial 0x04C11DB7, init and final XOR 0xFFFFFFFF; check value `CBF43926` for "123456789"). It is sent only for the module image. (Public: the CRC catalogue; that the device uses it is Unverified)
+- **Frame size.** OTA data is sent encrypted with the session GCM key, so each frame is 10 header/checksum bytes + plaintext + 16 tag bytes. An MCU data request with the default 120-byte chunk, in the §16 envelope, is 137 bytes of plaintext, so 163 bytes on the wire: one write at the A2687's ATT MTU of 295 (at most 292 bytes per write), with no §5.4 fragmentation. The largest chunk that still fits one write is 249 bytes (MCU) or 262 bytes (module). (Arithmetic; the envelope is a guess, below)
+- **Not given here, so guessed by `prime-ctl ota` (§7.7):** the body of `00 89`; whether the MCU bodies use typed TLVs behind `A1 01 21` and the `FE 04` trailer (the doc's tags start at `A2`, which fits that envelope); whether packet indexes start at 0; the window size between acks; which `08 89` `A2` value means "ready" and which `04 06` `A4` value means success.
+
 ### 7.5 BLE transfer for A1340
 
 The commands use function byte 17, encrypted.
@@ -460,11 +467,39 @@ The commands use function byte 17, encrypted.
 
 ### 7.6 OTA open items
 
-- Status codes in `08 2F` / `08 64` other than 16/17/18.
+- Status codes in `08 2F` / `08 64` other than 16/17/18 (18's meaning is unknown too).
 - The A91B2 BLE path.
 - The wire format of the other models' OTA and of the A2345 rescue OTA.
 - Whether signed-in cloud API calls need an encrypted body.
 - Whether flashing a modified image is rejected by the device.
+- For the A2687, all of these need a device (or a capture of the official app updating one):
+  - the request body of `00 89`, and whether it is a pure query or already puts the charger into update mode;
+  - the `08 89` values: which `A2` means ready, what `A3` holds, and the unit of `A4`–`A6`;
+  - whether the MCU requests use typed TLVs and a timestamp trailer, and whether the device accepts the default 120-byte chunk;
+  - what `08 63` carries (perhaps a resume index, as the A1340's `08 8A` does);
+  - how many `00 64` packets the charger takes between `08 64` acks, and what `A3 = 0A` of `00 63` means (perhaps that window);
+  - whether `08 64`'s next index counts from 0 and ends at the packet count;
+  - the result push's opcode (`04 06` or `03 06`) and success value;
+  - whether the charger reboots between the module and the MCU image;
+  - whether an abort or end command exists, and what the charger does when a transfer stops half-way (time out and keep the old firmware, or wait for a resume);
+  - whether to flash the per-chip `children` images or the whole `lastPackage` when the cloud offers both.
+
+### 7.7 What `prime-ctl ota` does (A2687 only, untested on hardware)
+
+Implemented in `prime_proto::ota` (sans-I/O builders, parsers and transfer state machine, unit-tested against a simulated charger) and `prime-ctl ota`. Every choice below that §7.4 does not make is a guess; the code marks them the same way.
+
+| Step | What is sent or expected | Conf. |
+|---|---|---|
+| Image | From an `anker-fw download` directory; size and MD5 checked again against the cloud's metadata. Per-chip images (`children`) are used; `lastPackage` only when no per-chip image is listed, then sent as the MCU image | integrity checks: as §7.3; image choice: guess |
+| Locks | Manifest serial = connected charger's serial; the image names the A2687; image version newer than status `A2` (MCU) or basic-info `A3` (module); dry run by default; `--flash` plus the serial typed at a terminal prompt; a separate allowlist only this subcommand uses | — |
+| Condition check | `00 89`, function 0x0F, body `A1 01 21, FE 04 <ts>`. Only `A2` = 1 counts as ready (the A1340's value, §7.5); anything else stops before any image byte. **Not sent in a dry run**, since it is not known to be read-only | body and verdict: guess |
+| Module image (only with `--include-module`) | `00 2E` as in the §7.4 table with `A8` = 5 (the window); data `00 2F` = `A1 02 <u16 index>` + raw chunk, 2 ms apart, 5 per window; the chunk size from `08 2E` `A1` must fit one write | layout: Unverified; `A8`: guess |
+| MCU start | `00 63`: `A1 01 21`, `A2` u32 size, `A3` u8 `0A`, `A4` u16 120, `A5` u16 packet count (all typed), `FE 04 <ts>` | tags: Unverified; envelope: guess |
+| MCU data | `00 64`: `A1 01 21`, `A2` u16 index (from 0), `A3` bytes chunk, `FE 04 <ts>`; one every 120 ms; at most 10 unacknowledged | layout: Unverified; index base, window: guess |
+| Acks | `08 64` `A2` (`08 2F` `A1`) is the cumulative next index. An older ack is ignored; a repeated one, or 3 s without one once the window is full, means "send again from there", at most 3 times per position. A leading status byte other than 0 (e.g. 0x71 CRC error, 0x72 firmware error), or `A0` = 17 or any other code than 16, stops the transfer | Unverified |
+| Start replies | Up to 10 s each; resent up to 3 times (as the A1340 does, §7.5) | guess |
+| Result | `04 06` or `03 06` push (`A3` %, `A4` result), up to 60 s after the last ack. Then it waits the reboot time (`08 89` `A4`, read as seconds, 10–300 s; else 60 s), reconnects read-only and compares the firmware version: only a changed version counts as success | Unverified |
+| Ctrl-C | Stops at once and sends nothing more: no abort or end command is documented | — |
 
 ---
 
