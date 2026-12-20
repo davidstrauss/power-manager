@@ -5,6 +5,13 @@
   <template class="PmPortGroup" parent="AdwPreferencesGroup">
     <property name="title">Port</property>
     <child>
+      <object class="AdwSwitchRow" id="output_row">
+        <property name="title">Output</property>
+        <property name="subtitle">Supplies power to a connected device</property>
+        <property name="sensitive">False</property>
+      </object>
+    </child>
+    <child>
       <object class="AdwActionRow" id="state_row">
         <property name="title">State</property>
         <property name="subtitle">—</property>

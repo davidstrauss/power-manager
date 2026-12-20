@@ -5,7 +5,13 @@
 //! |---|---|---|
 //! | `A2` | firmware version code, u16 (1610 = v1.6.1.0) | §12, confirmed |
 //! | `A5`/`A6`/`A7` | port C1/C2/C3: `04, active, mV u16, mA u16, cW u16` | §12, confirmed under load |
+//! | `A8` | screen-off time index 0..=4 (typed u8) | §16, public work |
 //! | `A9` | screen brightness 0..=100 (typed u8) | §11/§12, confirmed live value 80 |
+//! | `AA` | charging mode (typed u8: 0 AI, 1 standard) | §16, public work |
+//! | `AB` | stored custom charging profile (layout guessed) | §16 |
+//! | `AC`/`AD`/`AE` | port C1/C2/C3 control: switch, countdown, cable class | §16, public work |
+//! | `AF` | screen orientation 0..=3 (typed u8) | §16, public work |
+//! | `B2` | automatic rotation 0/1 (typed u8) | §16, public work |
 //! | `FE` | device time, u32 | §12 |
 
 use crate::tlv::{find, Tlv, TypedValue};
@@ -18,8 +24,77 @@ pub const PORT_NAMES: [&str; PORT_COUNT] = ["C1", "C2", "C3"];
 /// TLV of the first port record.
 pub const TAG_PORT_C1: u8 = 0xA5;
 pub const TAG_FIRMWARE: u8 = 0xA2;
+pub const TAG_SCREEN_OFF: u8 = 0xA8;
 pub const TAG_BRIGHTNESS: u8 = 0xA9;
+pub const TAG_CHARGING_MODE: u8 = 0xAA;
+pub const TAG_CUSTOM_PROFILE: u8 = 0xAB;
+/// TLV of the first port control record (`AC`, `AD`, `AE`).
+pub const TAG_CONTROL_C1: u8 = 0xAC;
+pub const TAG_ORIENTATION: u8 = 0xAF;
+pub const TAG_AUTO_ROTATE: u8 = 0xB2;
 pub const TAG_DEVICE_TIME: u8 = 0xFE;
+
+/// One port control record (`AC`–`AE`, §16): `[04,] switch, countdown
+/// running, countdown u32 LE s, remaining u32 LE s, cable class, charging
+/// info`. Live idle value: `01 00 2c010000 2c010000 03 00`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PortControl {
+    /// Output switch: true = on.
+    pub on: bool,
+    pub countdown_running: bool,
+    pub countdown_secs: u32,
+    pub remaining_secs: u32,
+    /// 0 = 3 A/60 W, 1 = 5 A/100 W, 2 = EPR/240 W, 3 = no cable (public work).
+    pub cable: u8,
+    /// Fast-charge identification of the attached device (0 = none).
+    pub charging_info: u8,
+}
+
+impl PortControl {
+    pub fn parse(v: &[u8]) -> Option<Self> {
+        let d = match v {
+            [4, rest @ ..] if rest.len() == 12 => rest,
+            _ if v.len() == 12 => v,
+            _ => return None,
+        };
+        let u32_at = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
+        Some(PortControl {
+            on: d[0] != 0,
+            countdown_running: d[1] != 0,
+            countdown_secs: u32_at(2),
+            remaining_secs: u32_at(6),
+            cable: d[10],
+            charging_info: d[11],
+        })
+    }
+}
+
+/// The stored custom charging profile as guessed from status `AB` (§16):
+/// `04, profile, auto exit, C1 W, C2 W, C3 W, C1 mask, C2 mask, C3 mask`.
+/// Low confidence: one live value (`00 00 00 37 69 00 3b 3b`) fits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomProfileGuess {
+    pub profile: u8,
+    pub auto_exit: u8,
+    pub watts: [u8; PORT_COUNT],
+    pub masks: [u8; PORT_COUNT],
+}
+
+impl CustomProfileGuess {
+    pub fn parse(v: &[u8]) -> Option<Self> {
+        let d = match v {
+            [4, rest @ ..] if rest.len() == 8 => rest,
+            _ if v.len() == 8 => v,
+            _ => return None,
+        };
+        Some(CustomProfileGuess {
+            profile: d[0],
+            auto_exit: d[1],
+            watts: [d[2], d[3], d[4]],
+            masks: [d[5], d[6], d[7]],
+        })
+    }
+}
 
 /// One port record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -103,6 +178,24 @@ pub struct Status {
     pub brightness: Option<u8>,
     pub ports: [Option<PortReading>; PORT_COUNT],
     pub device_time: Option<u32>,
+    /// `A8`: screen-off time index, raw (see [`crate::settings::ScreenOffTime`]).
+    pub screen_off: Option<u8>,
+    /// `AA`: charging mode, raw (see [`crate::settings::ChargingMode`]).
+    pub charging_mode: Option<u8>,
+    /// `AF`: screen orientation, raw (see [`crate::settings::Orientation`]).
+    pub orientation: Option<u8>,
+    /// `B2`: automatic rotation.
+    pub auto_rotate: Option<bool>,
+    /// `AC`–`AE`: per-port control records.
+    pub controls: [Option<PortControl>; PORT_COUNT],
+    /// `AB` as sent (its layout is only guessed).
+    pub custom_profile: Option<Vec<u8>>,
+}
+
+fn small(tlvs: &[Tlv], tag: u8) -> Option<u8> {
+    find(tlvs, tag)
+        .and_then(scalar)
+        .and_then(|v| u8::try_from(v).ok())
 }
 
 impl Status {
@@ -113,17 +206,32 @@ impl Status {
                 .and_then(|v| u16::try_from(v).ok())
                 .filter(|v| *v > 0)
                 .map(FirmwareVersion),
-            brightness: find(tlvs, TAG_BRIGHTNESS)
-                .and_then(scalar)
-                .and_then(|v| u8::try_from(v).ok())
-                .filter(|v| *v <= 100),
+            brightness: small(tlvs, TAG_BRIGHTNESS).filter(|v| *v <= 100),
             device_time: find(tlvs, TAG_DEVICE_TIME).and_then(scalar),
+            screen_off: small(tlvs, TAG_SCREEN_OFF),
+            charging_mode: small(tlvs, TAG_CHARGING_MODE),
+            orientation: small(tlvs, TAG_ORIENTATION),
+            auto_rotate: small(tlvs, TAG_AUTO_ROTATE).map(|v| v != 0),
+            custom_profile: find(tlvs, TAG_CUSTOM_PROFILE).map(<[u8]>::to_vec),
             ..Status::default()
         };
         for (i, p) in s.ports.iter_mut().enumerate() {
             *p = find(tlvs, TAG_PORT_C1 + i as u8).and_then(PortReading::parse);
         }
+        for (i, c) in s.controls.iter_mut().enumerate() {
+            *c = find(tlvs, TAG_CONTROL_C1 + i as u8).and_then(PortControl::parse);
+        }
         s
+    }
+
+    /// The port delivering the most power, if any port is active.
+    pub fn busiest_port(&self) -> Option<usize> {
+        self.ports
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.filter(PortReading::active).map(|p| (i, p.centiwatts)))
+            .max_by_key(|(i, cw)| (*cw, std::cmp::Reverse(*i)))
+            .map(|(i, _)| i)
     }
 
     /// True if the frame carried nothing this decoder knows.
@@ -156,6 +264,21 @@ impl Status {
                 *mine = *theirs;
             }
         }
+        for (mine, theirs) in self.controls.iter_mut().zip(newer.controls.iter()) {
+            if theirs.is_some() {
+                *mine = *theirs;
+            }
+        }
+        fn take<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
+            if theirs.is_some() {
+                mine.clone_from(theirs);
+            }
+        }
+        take(&mut self.screen_off, &newer.screen_off);
+        take(&mut self.charging_mode, &newer.charging_mode);
+        take(&mut self.orientation, &newer.orientation);
+        take(&mut self.auto_rotate, &newer.auto_rotate);
+        take(&mut self.custom_profile, &newer.custom_profile);
     }
 }
 
@@ -222,11 +345,61 @@ mod tests {
     }
 
     #[test]
+    fn settings_tlvs() {
+        // Values from a published push capture (LYJW131) plus our live AC.
+        let payload = h(
+            "a8 02 01 01  aa 02 01 00  ab 09 04 00 00 00 37 69 00 3b 3b  \
+             ac 0d 04 01 00 2c010000 2c010000 03 00  ad 0c 00 00 00000000 00000000 02 01  \
+             af 02 01 02  b2 02 01 01",
+        );
+        let s = Status::from_tlvs(&parse_tlvs(&payload).unwrap());
+        assert_eq!(s.screen_off, Some(1));
+        assert_eq!(s.charging_mode, Some(0));
+        assert_eq!(s.orientation, Some(2));
+        assert_eq!(s.auto_rotate, Some(true));
+        let c1 = s.controls[0].unwrap();
+        assert!(c1.on && !c1.countdown_running);
+        assert_eq!(
+            (c1.countdown_secs, c1.remaining_secs, c1.cable),
+            (300, 300, 3)
+        );
+        let c2 = s.controls[1].unwrap();
+        assert!(!c2.on);
+        assert_eq!((c2.cable, c2.charging_info), (2, 1));
+        assert_eq!(s.controls[2], None);
+        let g = CustomProfileGuess::parse(s.custom_profile.as_deref().unwrap()).unwrap();
+        assert_eq!(g.watts, [0, 55, 105]);
+        assert_eq!(g.masks, [0, 0x3B, 0x3B]);
+        assert_eq!(PortControl::parse(&h("04 01 02")), None);
+    }
+
+    #[test]
+    fn busiest_port() {
+        let mut s = Status::default();
+        assert_eq!(s.busiest_port(), None);
+        let p = |cw| {
+            Some(PortReading {
+                mode: 1,
+                centiwatts: cw,
+                ..PortReading::default()
+            })
+        };
+        s.ports = [p(100), p(7863), Some(PortReading::default())];
+        assert_eq!(s.busiest_port(), Some(1));
+        s.ports = [p(500), p(500), None];
+        assert_eq!(s.busiest_port(), Some(0), "ties go to the lower port");
+    }
+
+    #[test]
     fn merge_keeps_missing_fields() {
         let mut a = Status::from_tlvs(&parse_tlvs(&h("a2 03 02 4a06 a9 02 01 50")).unwrap());
         let b = Status::from_tlvs(&parse_tlvs(&h("a9 02 01 28")).unwrap());
         a.merge(&b);
         assert_eq!(a.brightness, Some(40));
         assert_eq!(a.firmware, Some(FirmwareVersion(1610)));
+        let c = Status::from_tlvs(&parse_tlvs(&h("aa 02 01 01")).unwrap());
+        a.merge(&c);
+        assert_eq!(a.charging_mode, Some(1));
+        assert_eq!(a.brightness, Some(40));
     }
 }

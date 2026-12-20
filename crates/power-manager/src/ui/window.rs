@@ -5,17 +5,75 @@ use super::sign_in::SignInDialog;
 use crate::backend::{ChargerEvent, Cmd, Event};
 use crate::config::{APP_ID, APP_NAME};
 use crate::model::{
-    charger_view, merge_entries, start_page, AccountDevice, BrightnessSync, ChargerEntry,
-    ConnInput, ConnState, EndReason, IdentityKind, NearbyCharger, Source, StartPage, ThisComputer,
+    charger_view, merge_entries, port_off_needs_confirmation, refused_message, start_page,
+    AccountDevice, ChargerEntry, ChoiceView, ConnInput, ConnState, EndReason, IdentityKind,
+    NearbyCharger, SettingSync, Source, StartPage, Syncs, ThisComputer, SETTING_GRACE,
 };
 use crate::store::{AccountSummary, AppState};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
-use prime_proto::a2687::Status;
+use prime_proto::a2687::{Status, PORT_NAMES};
+use prime_proto::requests::Brightness;
+use prime_proto::settings::{ChargingMode, Choice, Orientation, Port, ScreenOffTime, Write};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+/// The combo-row settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComboSetting {
+    ChargingMode,
+    ScreenOff,
+    Orientation,
+}
+
+impl ComboSetting {
+    /// The write for item `index`, `None` for an extra "other" item.
+    fn write_for(self, index: usize) -> Option<Write> {
+        match self {
+            ComboSetting::ChargingMode => ChoiceView::wire_of::<ChargingMode>(index)
+                .and_then(ChargingMode::from_wire)
+                .map(Write::ChargingMode),
+            ComboSetting::ScreenOff => ChoiceView::wire_of::<ScreenOffTime>(index)
+                .and_then(ScreenOffTime::from_wire)
+                .map(Write::ScreenOff),
+            ComboSetting::Orientation => ChoiceView::wire_of::<Orientation>(index)
+                .and_then(Orientation::from_wire)
+                .map(Write::Orientation),
+        }
+    }
+
+    fn sync(self, s: &mut Syncs) -> &mut SettingSync<u8> {
+        match self {
+            ComboSetting::ChargingMode => &mut s.charging_mode,
+            ComboSetting::ScreenOff => &mut s.screen_off,
+            ComboSetting::Orientation => &mut s.orientation,
+        }
+    }
+}
+
+/// Replace a combo row's items when they differ, keeping the selection.
+fn set_items(row: &adw::ComboRow, items: &[String]) {
+    let same = row
+        .model()
+        .and_downcast::<gtk::StringList>()
+        .is_some_and(|m| {
+            m.n_items() as usize == items.len()
+                && items
+                    .iter()
+                    .enumerate()
+                    .all(|(i, s)| m.string(i as u32).as_deref() == Some(s.as_str()))
+        });
+    if !same {
+        let keep = row.selected();
+        let strs: Vec<&str> = items.iter().map(String::as_str).collect();
+        row.set_model(Some(&gtk::StringList::new(&strs)));
+        if (keep as usize) < items.len() {
+            row.set_selected(keep);
+        }
+    }
+}
 
 /// How long the brightness control must rest before the value is sent.
 const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -63,6 +121,14 @@ mod imp {
         #[template_child]
         pub brightness_row: TemplateChild<adw::SpinRow>,
         #[template_child]
+        pub charging_mode_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub screen_off_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub orientation_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub auto_rotate_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub port1: TemplateChild<PortGroup>,
         #[template_child]
         pub port2: TemplateChild<PortGroup>,
@@ -86,7 +152,8 @@ mod imp {
         pub was_live: Cell<bool>,
         pub status: RefCell<Option<Status>>,
         pub this_computer: Cell<Option<ThisComputer>>,
-        pub brightness: RefCell<BrightnessSync>,
+        /// Write-then-confirm state of every setting control.
+        pub syncs: RefCell<Syncs>,
         pub debounce: RefCell<Option<glib::SourceId>>,
         /// Set while the code (not the user) changes a control.
         pub updating: Cell<bool>,
@@ -172,6 +239,46 @@ impl Window {
                     w.brightness_changed(row.value());
                 }
             });
+
+        for (row, setting) in [
+            (&*imp.charging_mode_row, ComboSetting::ChargingMode),
+            (&*imp.screen_off_row, ComboSetting::ScreenOff),
+            (&*imp.orientation_row, ComboSetting::Orientation),
+        ] {
+            let w = self.downgrade();
+            row.connect_selected_notify(move |row| {
+                if let Some(w) = w.upgrade() {
+                    w.combo_changed(setting, row.selected() as usize);
+                }
+            });
+        }
+
+        let w = self.downgrade();
+        imp.auto_rotate_row.connect_active_notify(move |row| {
+            if let Some(w) = w.upgrade() {
+                if !w.imp().updating.get() {
+                    let on = row.is_active();
+                    w.imp()
+                        .syncs
+                        .borrow_mut()
+                        .auto_rotate
+                        .sent(on, Instant::now());
+                    w.send(Cmd::Write(Write::AutoRotate(on)));
+                }
+            }
+        });
+
+        for (i, g) in [&*imp.port1, &*imp.port2, &*imp.port3]
+            .into_iter()
+            .enumerate()
+        {
+            let w = self.downgrade();
+            g.output_row().connect_active_notify(move |row| {
+                if let Some(w) = w.upgrade() {
+                    w.port_switch_changed(i, row);
+                }
+            });
+        }
 
         let w = self.downgrade();
         imp.detect_row.connect_active_notify(move |row| {
@@ -479,7 +586,7 @@ impl Window {
     fn reset_live(&self) {
         let imp = self.imp();
         imp.status.replace(None);
-        imp.brightness.borrow_mut().reset();
+        imp.syncs.borrow_mut().reset();
         if let Some(id) = imp.debounce.take() {
             id.remove();
         }
@@ -598,9 +705,9 @@ impl Window {
                 imp.this_computer.set(v);
                 self.show_status();
             }
-            ChargerEvent::BrightnessAck(ok) => {
+            ChargerEvent::WriteAck { setting, ok } => {
                 if !ok {
-                    self.toast("The charger did not accept the brightness");
+                    self.toast(&refused_message(setting));
                 }
             }
             ChargerEvent::Ended(r) => {
@@ -642,13 +749,24 @@ impl Window {
             );
             imp.pair_button.set_visible(v.can_pair);
         }
-        let has_brightness = imp
-            .status
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.brightness.is_some());
+        let live = conn.is_live();
+        let st = imp.status.borrow().clone().unwrap_or_default();
         imp.brightness_row
-            .set_sensitive(conn.is_live() && has_brightness);
+            .set_sensitive(live && st.brightness.is_some());
+        imp.charging_mode_row
+            .set_sensitive(live && st.charging_mode.is_some());
+        imp.screen_off_row
+            .set_sensitive(live && st.screen_off.is_some());
+        imp.orientation_row
+            .set_sensitive(live && st.orientation.is_some());
+        imp.auto_rotate_row
+            .set_sensitive(live && st.auto_rotate.is_some());
+        for (g, c) in [&*imp.port1, &*imp.port2, &*imp.port3]
+            .iter()
+            .zip(st.controls.iter())
+        {
+            g.output_row().set_sensitive(live && c.is_some());
+        }
     }
 
     fn show_status(&self) {
@@ -663,15 +781,123 @@ impl Window {
         for (g, p) in [&*imp.port1, &*imp.port2, &*imp.port3].iter().zip(&v.ports) {
             g.set_view(p);
         }
+        let now = Instant::now();
+        imp.updating.set(true);
         if let Some(b) = v.brightness {
-            let show = imp.brightness.borrow_mut().reported(b, Instant::now());
+            let show = imp.syncs.borrow_mut().brightness.reported(b, now);
             if let Some(b) = show {
-                imp.updating.set(true);
                 imp.brightness_row.set_value(f64::from(b));
-                imp.updating.set(false);
             }
         }
+        let set = &v.settings;
+        for (row, setting, view) in [
+            (
+                &*imp.charging_mode_row,
+                ComboSetting::ChargingMode,
+                &set.charging_mode,
+            ),
+            (
+                &*imp.screen_off_row,
+                ComboSetting::ScreenOff,
+                &set.screen_off,
+            ),
+            (
+                &*imp.orientation_row,
+                ComboSetting::Orientation,
+                &set.orientation,
+            ),
+        ] {
+            set_items(row, &view.items);
+            if let (Some(raw), Some(index)) = (view.raw, view.selected) {
+                let show = setting.sync(&mut imp.syncs.borrow_mut()).reported_within(
+                    raw,
+                    now,
+                    SETTING_GRACE,
+                );
+                if show.is_some() {
+                    row.set_selected(index as u32);
+                }
+            }
+        }
+        if let Some(a) = set.auto_rotate {
+            let show = imp
+                .syncs
+                .borrow_mut()
+                .auto_rotate
+                .reported_within(a, now, SETTING_GRACE);
+            if let Some(a) = show {
+                imp.auto_rotate_row.set_active(a);
+            }
+        }
+        for (i, g) in [&*imp.port1, &*imp.port2, &*imp.port3].iter().enumerate() {
+            if let Some(on) = set.port_on[i] {
+                let show = imp.syncs.borrow_mut().ports[i].reported_within(on, now, SETTING_GRACE);
+                if let Some(on) = show {
+                    g.output_row().set_active(on);
+                }
+            }
+        }
+        imp.updating.set(false);
         self.update_charger_page();
+    }
+
+    fn combo_changed(&self, setting: ComboSetting, index: usize) {
+        let imp = self.imp();
+        if imp.updating.get() {
+            return;
+        }
+        // The extra "Custom" or "Other" item writes nothing.
+        let Some(w) = setting.write_for(index) else {
+            return;
+        };
+        setting
+            .sync(&mut imp.syncs.borrow_mut())
+            .sent(w.expected(), Instant::now());
+        self.send(Cmd::Write(w));
+    }
+
+    fn port_switch_changed(&self, i: usize, row: &adw::SwitchRow) {
+        let imp = self.imp();
+        if imp.updating.get() {
+            return;
+        }
+        let on = row.is_active();
+        if !port_off_needs_confirmation(i, on, imp.this_computer.get()) {
+            self.write_port(i, on);
+            return;
+        }
+        let name = PORT_NAMES[i];
+        let d = adw::AlertDialog::new(
+            Some(&format!("Turn Off Port {name}?")),
+            Some(&format!(
+                "Port {name} looks like the one powering this computer. Turning it off stops \
+                 charging this computer until you turn it on again."
+            )),
+        );
+        d.add_responses(&[("cancel", "_Cancel"), ("off", "_Turn Off")]);
+        d.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let w = self.downgrade();
+        let row = row.clone();
+        d.connect_response(None, move |_, r| {
+            let Some(w) = w.upgrade() else { return };
+            if r == "off" {
+                w.write_port(i, false);
+            } else {
+                let imp = w.imp();
+                imp.updating.set(true);
+                row.set_active(true);
+                imp.updating.set(false);
+            }
+        });
+        d.present(Some(self));
+    }
+
+    fn write_port(&self, i: usize, on: bool) {
+        let Some(port) = Port::new(i) else { return };
+        self.imp().syncs.borrow_mut().ports[i].sent(on, Instant::now());
+        self.send(Cmd::Write(Write::PortSwitch { port, on }));
     }
 
     fn brightness_changed(&self, value: f64) {
@@ -688,8 +914,10 @@ impl Window {
             if let Some(w) = w.upgrade() {
                 let imp = w.imp();
                 imp.debounce.take();
-                imp.brightness.borrow_mut().sent(v, Instant::now());
-                w.send(Cmd::SetBrightness(v));
+                if let Ok(b) = Brightness::new(v) {
+                    imp.syncs.borrow_mut().brightness.sent(v, Instant::now());
+                    w.send(Cmd::Write(Write::Brightness(b)));
+                }
             }
         });
         imp.debounce.replace(Some(id));

@@ -10,8 +10,12 @@ use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
 use prime_proto::a2687::Status;
 use prime_proto::frame::FUNCTION_TELEMETRY;
-use prime_proto::opcodes::{BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
-use prime_proto::requests::{self, Brightness, StatusBody};
+use prime_proto::opcodes::{
+    BIND_SUCCESS, GET_ALL_INFO, SET_AUTO_ROTATE, SET_BRIGHTNESS, SET_CHARGING_MODE,
+    SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
+};
+use prime_proto::requests::{self, StatusBody};
+use prime_proto::settings::Write;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,28 +23,41 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+const fn telemetry(opcode: u16, why: &'static str) -> Entry {
+    Entry {
+        opcode,
+        function: FUNCTION_TELEMETRY,
+        why,
+    }
+}
+
 /// The app's hard allowlist: the handshake, read all info (`02 00`), bind
 /// success (`02 0A`, which the official app sends on every connection and
-/// which pairs a reset charger) and screen brightness (`02 04`). Nothing
-/// else can reach the charger.
-static EXTRA: [Entry; 3] = [
-    Entry {
-        opcode: GET_ALL_INFO,
-        function: FUNCTION_TELEMETRY,
-        why: "read: get all device info",
-    },
-    Entry {
-        opcode: BIND_SUCCESS,
-        function: FUNCTION_TELEMETRY,
-        why: "bind success, sent on connect as the official app does",
-    },
-    Entry {
-        opcode: SET_BRIGHTNESS,
-        function: FUNCTION_TELEMETRY,
-        why: "write: screen brightness",
-    },
+/// which pairs a reset charger), and the setting writes the protocol doc
+/// rates high or medium confidence (§13, §16): screen brightness `02 04`,
+/// screen-off time `02 03`, charging mode `02 06` (the app sends only the
+/// AI and standard modes), port on/off `02 07`, orientation `02 0B` and
+/// automatic rotation `02 0D`. Nothing else can reach the charger.
+static EXTRA: [Entry; 8] = [
+    telemetry(GET_ALL_INFO, "read: get all device info"),
+    telemetry(
+        BIND_SUCCESS,
+        "bind success, sent on connect as the official app does",
+    ),
+    telemetry(SET_BRIGHTNESS, "write: screen brightness"),
+    telemetry(SET_SCREEN_OFF_TIME, "write: screen-off time"),
+    telemetry(SET_CHARGING_MODE, "write: charging mode"),
+    telemetry(SET_PORT_SWITCH, "write: port on/off"),
+    telemetry(SET_SCREEN_ORIENTATION, "write: screen orientation"),
+    telemetry(SET_AUTO_ROTATE, "write: automatic rotation"),
 ];
 pub const ALLOWLIST: Allowlist = Allowlist::new(&EXTRA);
+
+/// Whether the app sends this write. The experimental custom profile is
+/// never sent, even though it shares `02 06` with the charging mode.
+pub fn app_sends(w: &Write) -> bool {
+    !matches!(w, Write::CustomPower(_))
+}
 
 /// Country sent in bind success (the official app's default).
 const BIND_COUNTRY: &str = "US";
@@ -77,7 +94,8 @@ pub enum Cmd {
         name: Option<String>,
     },
     Disconnect,
-    SetBrightness(u8),
+    /// Change one setting on the connected charger.
+    Write(Write),
     SetDetectThisComputer(bool),
     /// From a session: a confirmed "this computer" port for a charger.
     RememberThisComputer {
@@ -117,8 +135,11 @@ pub enum ChargerEvent {
         serial: Option<String>,
     },
     Status(Box<Status>),
-    /// The charger acknowledged a brightness write (`true` = success status).
-    BrightnessAck(bool),
+    /// The charger acknowledged a setting write (`ok` = success status).
+    WriteAck {
+        setting: &'static str,
+        ok: bool,
+    },
     /// Which port powers this computer (`None`: unknown or none).
     ThisComputer(Option<ThisComputer>),
     Ended(EndReason),
@@ -153,7 +174,7 @@ fn now_secs() -> u32 {
 }
 
 enum SessCmd {
-    Brightness(u8),
+    Write(Write),
     Detect(bool),
     Close,
 }
@@ -307,9 +328,9 @@ impl Backend {
                 self.start_session(session, mac, id, true, name).await;
             }
             Cmd::Disconnect => self.stop_session().await,
-            Cmd::SetBrightness(v) => {
-                if let Some(r) = &self.session {
-                    let _ = r.tx.send(SessCmd::Brightness(v));
+            Cmd::Write(w) => {
+                if let Some(r) = self.session.as_ref().filter(|_| app_sends(&w)) {
+                    let _ = r.tx.send(SessCmd::Write(w));
                 }
             }
             Cmd::SetDetectThisComputer(on) => {
@@ -691,18 +712,15 @@ async fn run_session(
         let mut status = Status::default();
         let mut last_rx = Instant::now();
         let mut last_poll = Instant::now();
+        // The setting last written per opcode, to name it in its ack.
+        let mut written: BTreeMap<u16, &'static str> = BTreeMap::new();
         loop {
             loop {
                 match rx.try_recv() {
-                    Ok(SessCmd::Brightness(v)) => {
-                        if let Ok(b) = Brightness::new(v) {
-                            s.send(
-                                FUNCTION_TELEMETRY,
-                                SET_BRIGHTNESS,
-                                &requests::set_brightness(b, now_secs()),
-                            )
+                    Ok(SessCmd::Write(w)) => {
+                        written.insert(w.opcode(), w.setting());
+                        s.send(FUNCTION_TELEMETRY, w.opcode(), &w.body(now_secs()))
                             .await?;
-                        }
                     }
                     Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -715,10 +733,17 @@ async fn run_session(
             match s.recv(Duration::from_millis(250)).await? {
                 Some(i) => {
                     last_rx = Instant::now();
-                    if i.is_reply_to(SET_BRIGHTNESS) {
-                        send(ChargerEvent::BrightnessAck(
-                            i.status.is_some_and(|st| st.is_success()),
-                        ));
+                    let acked = i
+                        .frame
+                        .is_response()
+                        .then(|| written.remove(&i.opcode()))
+                        .flatten();
+                    if let Some(setting) = acked {
+                        send(ChargerEvent::WriteAck {
+                            setting,
+                            ok: i.status.is_some_and(|st| st.is_success()),
+                        });
+                        // Read back at once rather than waiting for a push.
                         s.send(
                             FUNCTION_TELEMETRY,
                             GET_ALL_INFO,
@@ -771,14 +796,55 @@ mod tests {
                 .is_ok()
         };
         assert!(ok(FUNCTION_TELEMETRY, GET_ALL_INFO));
-        assert!(ok(FUNCTION_TELEMETRY, SET_BRIGHTNESS));
         assert!(ok(FUNCTION_TELEMETRY, BIND_SUCCESS));
-        // no legacy bind, no reset, no other setting
-        for op in [0x0023, 0x0201, 0x0202, 0x0203, 0x0205, 0x0207, 0x0300] {
+        for op in [
+            SET_BRIGHTNESS,
+            SET_SCREEN_OFF_TIME,
+            SET_CHARGING_MODE,
+            SET_PORT_SWITCH,
+            SET_SCREEN_ORIENTATION,
+            SET_AUTO_ROTATE,
+        ] {
+            assert!(ok(FUNCTION_TELEMETRY, op), "{op:04x}");
+            assert!(!ok(0x01, op), "{op:04x} with the handshake function");
+        }
+        // no legacy bind, no reset, no language, port priority, timers,
+        // protocol management, OTA or screensaver
+        for op in [
+            0x0023, 0x0201, 0x0202, 0x0205, 0x0208, 0x0209, 0x020C, 0x020F, 0x0210, 0x021D, 0x0220,
+            0x0221, 0x0063, 0x0064, 0x0089, 0x0300,
+        ] {
             assert!(!ok(FUNCTION_TELEMETRY, op), "{op:04x}");
             assert!(!ok(0x01, op), "{op:04x}");
         }
-        assert_eq!(ALLOWLIST.entries().count(), 10);
+        assert_eq!(ALLOWLIST.entries().count(), 15);
+    }
+
+    #[test]
+    fn every_app_write_is_allowed() {
+        use prime_proto::requests::Brightness;
+        use prime_proto::settings::{ChargingMode, CustomPower, Orientation, Port, ScreenOffTime};
+        let writes = [
+            Write::Brightness(Brightness::new(40).unwrap()),
+            Write::PortSwitch {
+                port: Port::new(2).unwrap(),
+                on: false,
+            },
+            Write::ChargingMode(ChargingMode::Standard),
+            Write::ScreenOff(ScreenOffTime::Min30),
+            Write::Orientation(Orientation::Left),
+            Write::AutoRotate(true),
+        ];
+        for w in writes {
+            assert!(app_sends(&w));
+            let f = Frame::request(FUNCTION_TELEMETRY, w.opcode(), w.body(1), true);
+            assert!(ALLOWLIST.check(&f).is_ok(), "{w:?}");
+        }
+        let custom = Write::CustomPower(CustomPower::new(2, [65, 0, 0]).unwrap());
+        assert!(
+            !app_sends(&custom),
+            "the experimental profile stays in prime-ctl"
+        );
     }
 
     #[test]

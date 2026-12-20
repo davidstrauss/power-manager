@@ -1,4 +1,4 @@
-# prime-ctl: status and screen brightness for the Anker A2687.
+# prime-ctl: status and settings for the Anker A2687.
 #
 # Build from the repository root (the build context must be the root so that
 # the whole Cargo workspace is visible; .containerignore keeps firmware and

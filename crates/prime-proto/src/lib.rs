@@ -18,6 +18,7 @@ pub mod handshake;
 pub mod opcodes;
 pub mod reply;
 pub mod requests;
+pub mod settings;
 pub mod status;
 pub mod tlv;
 

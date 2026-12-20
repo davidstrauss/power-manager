@@ -298,6 +298,20 @@
                                 </child>
                                 <child>
                                   <object class="AdwPreferencesGroup">
+                                    <property name="title">Charging</property>
+                                    <child>
+                                      <object class="AdwComboRow" id="charging_mode_row">
+                                        <property name="title">Charging _Mode</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Intelligent shares power by what each device needs; Standard splits it between the ports in a fixed way. Changing it may briefly interrupt charging.</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="sensitive">False</property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="AdwPreferencesGroup">
                                     <property name="title">Screen</property>
                                     <child>
                                       <object class="AdwSpinRow" id="brightness_row">
@@ -313,6 +327,32 @@
                                             <property name="page-increment">10</property>
                                           </object>
                                         </property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwComboRow" id="screen_off_row">
+                                        <property name="title">_Turn Off After</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">How long the screen stays on without activity</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="sensitive">False</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwComboRow" id="orientation_row">
+                                        <property name="title">_Orientation</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Which way the picture faces. Choosing one turns automatic rotation off.</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="sensitive">False</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwSwitchRow" id="auto_rotate_row">
+                                        <property name="title">_Automatic Rotation</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Turns the picture with the charger</property>
+                                        <property name="sensitive">False</property>
                                       </object>
                                     </child>
                                   </object>

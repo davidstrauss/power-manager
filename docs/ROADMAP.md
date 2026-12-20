@@ -28,7 +28,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
 
 In order:
 
-1. **More A2687 settings** *(in progress)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
+1. **More A2687 settings** *(built; awaiting hardware test)*: port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
 2. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.

@@ -1,7 +1,8 @@
 //! Non-UI logic: the charger list, the connection state machine, status →
 //! view-model mapping and brightness syncing. Everything here is unit-tested.
 
-use prime_proto::a2687::{PortReading, Status, PORT_NAMES};
+use prime_proto::a2687::{PortReading, Status, PORT_COUNT, PORT_NAMES};
+use prime_proto::settings::{ChargingMode, Choice, Orientation, ScreenOffTime};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -492,6 +493,82 @@ fn port_view(i: usize, p: Option<&PortReading>, this: Option<ThisComputer>) -> P
     }
 }
 
+/// A combo row's items and selection for a setting with fixed choices. A
+/// value the app does not know (such as a custom charging mode) gets an extra
+/// last item so the row still shows what the charger reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceView {
+    pub items: Vec<String>,
+    /// `None` when the charger did not report the setting.
+    pub selected: Option<usize>,
+    /// The raw value reported.
+    pub raw: Option<u8>,
+}
+
+impl ChoiceView {
+    pub fn new<T: Choice>(raw: Option<u8>, other: &str) -> ChoiceView {
+        let mut items: Vec<String> = T::ALL.iter().map(|c| c.label().to_string()).collect();
+        let selected = raw.map(|v| match T::from_wire(v) {
+            Some(c) => T::ALL.iter().position(|x| *x == c).expect("listed"),
+            None => {
+                items.push(format!("{other} ({v})"));
+                items.len() - 1
+            }
+        });
+        ChoiceView {
+            items,
+            selected,
+            raw,
+        }
+    }
+
+    /// The wire value of item `index`, `None` for the extra "other" item.
+    pub fn wire_of<T: Choice>(index: usize) -> Option<u8> {
+        T::ALL.get(index).map(|c| c.wire())
+    }
+}
+
+/// The settings section of the charger page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsView {
+    pub charging_mode: ChoiceView,
+    pub screen_off: ChoiceView,
+    pub orientation: ChoiceView,
+    pub auto_rotate: Option<bool>,
+    /// Output switch per port (`None`: not reported).
+    pub port_on: [Option<bool>; PORT_COUNT],
+}
+
+pub fn settings_view(s: &Status) -> SettingsView {
+    SettingsView {
+        charging_mode: ChoiceView::new::<ChargingMode>(s.charging_mode, "Custom"),
+        screen_off: ChoiceView::new::<ScreenOffTime>(s.screen_off, "Other"),
+        orientation: ChoiceView::new::<Orientation>(s.orientation, "Other"),
+        auto_rotate: s.auto_rotate,
+        port_on: s.controls.map(|c| c.map(|c| c.on)),
+    }
+}
+
+/// Switching a port off needs a confirmation when it is (probably) the one
+/// powering this computer.
+pub fn port_off_needs_confirmation(port: usize, on: bool, this: Option<ThisComputer>) -> bool {
+    !on && this.is_some_and(|t| t.port == port)
+}
+
+/// Text for a write the charger refused.
+pub fn refused_message(setting: &str) -> String {
+    let what = match setting {
+        "brightness" => "the brightness",
+        "port" => "the port change",
+        "charging-mode" => "the charging mode",
+        "screen-timeout" => "the screen-off time",
+        "orientation" => "the screen orientation",
+        "auto-rotate" => "the rotation setting",
+        _ => "the change",
+    };
+    format!("The charger did not accept {what}")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChargerView {
     pub ports: Vec<PortView>,
@@ -499,6 +576,7 @@ pub struct ChargerView {
     pub total_spoken: String,
     pub firmware: String,
     pub brightness: Option<u8>,
+    pub settings: SettingsView,
 }
 
 pub fn charger_view(s: &Status, this: Option<ThisComputer>) -> ChargerView {
@@ -520,41 +598,58 @@ pub fn charger_view(s: &Status, this: Option<ThisComputer>) -> ChargerView {
             .map(|f| f.to_string())
             .unwrap_or_else(|| DASH.into()),
         brightness: s.brightness,
+        settings: settings_view(s),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Brightness
+// Write, then confirm
 
-/// Keeps the brightness control and the charger's reported value from
-/// fighting: while a value the user chose is on its way, reports of the old
-/// value are not shown; once the charger reports the new value (or a grace
-/// period passes), the reported value wins again.
-#[derive(Debug, Default)]
-pub struct BrightnessSync {
-    reported: Option<u8>,
-    pending: Option<(u8, Instant)>,
+/// Keeps a control and the charger's reported value from fighting: while a
+/// value the user chose is on its way, reports of the old value are not
+/// shown; once the charger reports the new value (or a grace period passes),
+/// the reported value wins again. Used for every setting.
+#[derive(Debug)]
+pub struct SettingSync<T> {
+    reported: Option<T>,
+    pending: Option<(T, Instant)>,
+}
+
+impl<T> Default for SettingSync<T> {
+    fn default() -> Self {
+        SettingSync {
+            reported: None,
+            pending: None,
+        }
+    }
 }
 
 /// How long a sent value is protected from stale reports.
 pub const BRIGHTNESS_GRACE: Duration = Duration::from_secs(5);
+/// The same for the other settings (a port or mode change can take longer).
+pub const SETTING_GRACE: Duration = Duration::from_secs(6);
 
-impl BrightnessSync {
+impl<T: Copy + PartialEq> SettingSync<T> {
     /// The user picked `v` (debounced) and it is being sent.
-    pub fn sent(&mut self, v: u8, now: Instant) {
+    pub fn sent(&mut self, v: T, now: Instant) {
         self.pending = Some((v, now));
     }
 
     /// The charger reported `v`. Returns the value the control should show,
     /// or `None` to leave the control alone.
-    pub fn reported(&mut self, v: u8, now: Instant) -> Option<u8> {
+    pub fn reported(&mut self, v: T, now: Instant) -> Option<T> {
+        self.reported_within(v, now, BRIGHTNESS_GRACE)
+    }
+
+    /// [`SettingSync::reported`] with an explicit grace period.
+    pub fn reported_within(&mut self, v: T, now: Instant, grace: Duration) -> Option<T> {
         self.reported = Some(v);
         match self.pending {
             Some((p, _)) if p == v => {
                 self.pending = None;
                 Some(v)
             }
-            Some((_, at)) if now.duration_since(at) < BRIGHTNESS_GRACE => None,
+            Some((_, at)) if now.duration_since(at) < grace => None,
             _ => {
                 self.pending = None;
                 Some(v)
@@ -562,7 +657,7 @@ impl BrightnessSync {
         }
     }
 
-    pub fn last_reported(&self) -> Option<u8> {
+    pub fn last_reported(&self) -> Option<T> {
         self.reported
     }
 
@@ -571,7 +666,24 @@ impl BrightnessSync {
     }
 
     pub fn reset(&mut self) {
-        *self = BrightnessSync::default();
+        *self = SettingSync::default();
+    }
+}
+
+/// The syncs of every setting control on the charger page.
+#[derive(Debug, Default)]
+pub struct Syncs {
+    pub brightness: SettingSync<u8>,
+    pub charging_mode: SettingSync<u8>,
+    pub screen_off: SettingSync<u8>,
+    pub orientation: SettingSync<u8>,
+    pub auto_rotate: SettingSync<bool>,
+    pub ports: [SettingSync<bool>; PORT_COUNT],
+}
+
+impl Syncs {
+    pub fn reset(&mut self) {
+        *self = Syncs::default();
     }
 }
 
@@ -728,8 +840,88 @@ mod tests {
                 Some(PortReading::default()),
                 None,
             ],
-            device_time: None,
+            ..Status::default()
         }
+    }
+
+    #[test]
+    fn settings_mapping() {
+        use prime_proto::a2687::PortControl;
+        let empty = settings_view(&Status::default());
+        assert_eq!(empty.charging_mode.selected, None);
+        assert_eq!(empty.charging_mode.items, ["Intelligent", "Standard"]);
+        assert_eq!(empty.port_on, [None, None, None]);
+        assert_eq!(empty.auto_rotate, None);
+
+        let mut s = status();
+        s.charging_mode = Some(1);
+        s.screen_off = Some(4);
+        s.orientation = Some(2);
+        s.auto_rotate = Some(false);
+        s.controls = [
+            Some(PortControl {
+                on: true,
+                ..PortControl::default()
+            }),
+            Some(PortControl::default()),
+            None,
+        ];
+        let v = charger_view(&s, None).settings;
+        assert_eq!(v.charging_mode.selected, Some(1));
+        assert_eq!(v.screen_off.selected, Some(4));
+        assert_eq!(v.screen_off.items[4], "12 hours");
+        assert_eq!(v.screen_off.items.len(), 5);
+        assert_eq!(v.orientation.selected, Some(2));
+        assert_eq!(v.orientation.items[2], "Upside Down");
+        assert_eq!(v.auto_rotate, Some(false));
+        assert_eq!(v.port_on, [Some(true), Some(false), None]);
+
+        // a custom mode is shown as an extra item, which writes nothing
+        s.charging_mode = Some(4);
+        let v = settings_view(&s);
+        assert_eq!(v.charging_mode.items.len(), 3);
+        assert_eq!(v.charging_mode.items[2], "Custom (4)");
+        assert_eq!(v.charging_mode.selected, Some(2));
+        assert_eq!(ChoiceView::wire_of::<ChargingMode>(1), Some(1));
+        assert_eq!(ChoiceView::wire_of::<ChargingMode>(2), None);
+        assert_eq!(ChoiceView::wire_of::<ScreenOffTime>(2), Some(2));
+        assert_eq!(ChoiceView::wire_of::<Orientation>(3), Some(3));
+    }
+
+    #[test]
+    fn this_computer_port_needs_confirmation() {
+        let this = Some(ThisComputer {
+            port: 1,
+            confirmed: false,
+        });
+        assert!(port_off_needs_confirmation(1, false, this));
+        assert!(!port_off_needs_confirmation(1, true, this), "on is safe");
+        assert!(!port_off_needs_confirmation(0, false, this));
+        assert!(!port_off_needs_confirmation(1, false, None));
+        assert!(refused_message("port").contains("port change"));
+        assert!(refused_message("brightness").ends_with("the brightness"));
+    }
+
+    #[test]
+    fn setting_sync_generic() {
+        let t0 = Instant::now();
+        let mut s = SettingSync::<bool>::default();
+        assert_eq!(s.reported_within(true, t0, SETTING_GRACE), Some(true));
+        s.sent(false, t0);
+        assert_eq!(
+            s.reported_within(true, t0 + Duration::from_secs(5), SETTING_GRACE),
+            None
+        );
+        assert_eq!(
+            s.reported_within(true, t0 + Duration::from_secs(7), SETTING_GRACE),
+            Some(true),
+            "the charger ignored the write"
+        );
+        let mut all = Syncs::default();
+        all.ports[2].sent(true, t0);
+        assert!(all.ports[2].is_pending());
+        all.reset();
+        assert!(!all.ports[2].is_pending());
     }
 
     #[test]
@@ -779,7 +971,7 @@ mod tests {
     #[test]
     fn brightness_sync() {
         let t0 = Instant::now();
-        let mut b = BrightnessSync::default();
+        let mut b = SettingSync::<u8>::default();
         assert_eq!(b.reported(80, t0), Some(80));
         b.sent(40, t0);
         assert!(b.is_pending());

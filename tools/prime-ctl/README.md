@@ -1,12 +1,19 @@
 # prime-ctl
 
-A minimal command-line tool for the Anker **A2687** (160W Prime Charger). It does two
-things on a charger you own:
+A minimal command-line tool for the Anker **A2687** (160W Prime Charger). On a charger
+you own it can:
 
-- `status`: connect, print one decoded status snapshot (firmware, brightness, the three
-  USB-C ports), disconnect.
+- `status`: connect, print one decoded status snapshot (firmware, screen settings, charging
+  mode, the three USB-C ports and their output switches), disconnect.
 - `brightness`: set the screen brightness (0-100), then read the status back and say
   whether status TLV `A9` changed.
+- `port C1|C2|C3 on|off`, `charging-mode ai|standard`,
+  `screen-timeout 30s|1min|5min|30min|12h`, `orientation up|left|down|right`,
+  `auto-rotate on|off`: write one setting, read it back, print a `RESULT` line (§16).
+  `port … off` refuses a port that is delivering power unless `--allow-active`.
+- `power-cap --c1 W --c2 W --c3 W`: EXPERIMENTAL custom profile with per-port caps; the
+  previous charging mode comes back after `--restore-after` seconds (default 10).
+- `selftest`: try every new write in turn and restore each; see [Selftest](#selftest).
 
 For the experimental guest mode it also has `guest-id` and `bind` (see
 [Guest mode](#guest-mode-experimental) below).
@@ -26,12 +33,18 @@ reaches Bluetooth.
 |---|---|
 | `status` | the handshake (`00 01`, `00 03`, `00 29`, `00 05`, `00 21`, `00 22`, `00 27`) and `02 00` (read all device info) |
 | `brightness` | the same, plus `02 04` (set screen brightness) |
+| `port` | the same as `status`, plus `02 07` (port on/off) |
+| `charging-mode`, `power-cap` | the same as `status`, plus `02 06` (charging mode) |
+| `screen-timeout` | the same as `status`, plus `02 03` (screen-off time) |
+| `orientation` | the same as `status`, plus `02 0B` (screen orientation) |
+| `auto-rotate` | the same as `status`, plus `02 0D` (automatic rotation) |
+| `selftest` | the same as `status`, plus `02 03`, `02 06`, `02 07`, `02 0B` and `02 0D` |
 | `bind` (only with `--yes-rebind`) | the handshake, `02 00`, `02 0A` (bind success) and `00 23` (legacy bind) |
 | `guest-id` | nothing (no Bluetooth) |
 
-No subcommand can send a factory reset, any other setting write, OTA, Wi-Fi or screensaver
-commands. The tool does not turn the Bluetooth adapter on or off and does not pair at the
-operating-system level.
+No subcommand can send a factory reset, language, port priority or port timers, protocol
+management, OTA, Wi-Fi or screensaver commands. The tool does not turn the Bluetooth
+adapter on or off and does not pair at the operating-system level.
 
 ## Before you start
 
@@ -92,6 +105,33 @@ include that output if something fails.
 Exit codes: 0 = done (for `brightness`: `A9` now shows the requested value); 1 = the
 charger refused or did not apply it; 2 = Bluetooth/D-Bus setup problem (a hint is
 printed).
+
+## Selftest
+
+```sh
+prime-ctl selftest AA:BB:CC:DD:EE:FF --user-id YOUR_ACCOUNT_ID
+```
+
+It reads the status and prints every status TLV. Then it changes each setting to another
+value, reads it back, and puts the original back:
+
+1. screen-off time;
+2. orientation (automatic rotation is switched back on afterwards if it was on);
+3. automatic rotation;
+4. each port that is idle;
+5. the charging mode (restored about 3 s later);
+6. an experimental custom profile, first with mode value 2, then 4. The busiest port gets
+   at least 100 W, so nothing charging is slowed. The mode is restored right after each
+   attempt. Leave this step out with `--no-power-cap`.
+
+It is safe with a laptop charging from the charger:
+
+- it never switches a port that is delivering power, and it names the busiest one;
+- a mode change may make devices renegotiate for a moment.
+
+It stops at the first refusal or unexpected read-back and restores, newest first, whatever
+it changed. At the end it prints a table (`STEP WRITE ACK TLV BEFORE AFTER RESULT`) and a
+`SELFTEST:` line. Paste everything from `status before:` down.
 
 ## Guest mode (experimental)
 

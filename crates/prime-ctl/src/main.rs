@@ -1,11 +1,15 @@
 //! prime-ctl: a minimal control CLI for the Anker A2687 (160W Prime Charger).
 //!
-//! `status` prints one decoded snapshot; `brightness` writes the screen
-//! brightness and reads it back. `guest-id` and `bind` support the
-//! experimental guest mode. See tools/prime-ctl/README.md.
+//! `status` prints one decoded snapshot; `brightness`, `port`,
+//! `charging-mode`, `screen-timeout`, `orientation` and `auto-rotate` write
+//! one setting and read it back; `power-cap` is an experimental custom
+//! profile write; `selftest` tries every new write and restores it.
+//! `guest-id` and `bind` support the experimental guest mode. See
+//! tools/prime-ctl/README.md.
 
 mod guest;
 mod safety;
+mod selftest;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use prime_ble::{Allowlist, ConnectOptions, Incoming, Session};
@@ -14,6 +18,10 @@ use prime_proto::account::{self, GuestIdSource};
 use prime_proto::frame::{FUNCTION_SESSION, FUNCTION_TELEMETRY};
 use prime_proto::opcodes::{BIND, BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
 use prime_proto::requests::{self, Brightness, StatusBody};
+use prime_proto::settings::{
+    ChargingMode, Choice, CustomPower, Orientation, Port, ScreenOffTime, Write,
+};
+use prime_proto::tlv::Tlv;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,7 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[command(
     name = "prime-ctl",
     version,
-    about = "Status and screen brightness for the Anker A2687 160W Prime Charger"
+    about = "Status and settings for the Anker A2687 160W Prime Charger"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -55,6 +63,22 @@ enum BindMethod {
     Both,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    fn on(self) -> bool {
+        self == OnOff::On
+    }
+}
+
+fn choice<T: Choice>(s: &str) -> Result<T, String> {
+    T::parse_key(s)
+}
+
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Connect, print one decoded status snapshot, disconnect.
@@ -65,6 +89,73 @@ enum Cmd {
         target: Target,
         /// Brightness in percent, 0-100.
         percent: Brightness,
+    },
+    /// Switch a port's output on or off (02 07), then read AC-AE back.
+    Port {
+        #[command(flatten)]
+        target: Target,
+        /// C1, C2 or C3.
+        port: Port,
+        state: OnOff,
+        /// Allow switching off a port that is delivering power.
+        #[arg(long)]
+        allow_active: bool,
+    },
+    /// Set the charging mode (02 06): ai or standard. Read back from AA.
+    ChargingMode {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_parser = choice::<ChargingMode>)]
+        mode: ChargingMode,
+    },
+    /// Set the screen-off time (02 03): 30s, 1min, 5min, 30min or 12h. Read back from A8.
+    ScreenTimeout {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_parser = choice::<ScreenOffTime>)]
+        time: ScreenOffTime,
+    },
+    /// Set the screen orientation (02 0B): up, left, down or right. Read back from AF.
+    Orientation {
+        #[command(flatten)]
+        target: Target,
+        #[arg(value_parser = choice::<Orientation>)]
+        direction: Orientation,
+    },
+    /// Switch automatic screen rotation on or off (02 0D). Read back from B2.
+    AutoRotate {
+        #[command(flatten)]
+        target: Target,
+        state: OnOff,
+    },
+    /// EXPERIMENTAL: a custom charging profile with per-port caps (02 06),
+    /// the only known way to cap output. The previous mode comes back after
+    /// --restore-after seconds.
+    PowerCap {
+        #[command(flatten)]
+        target: Target,
+        /// Watts for C1 (0 = off, else 15-140).
+        #[arg(long)]
+        c1: u8,
+        #[arg(long)]
+        c2: u8,
+        #[arg(long)]
+        c3: u8,
+        /// The A2 value for "custom" (sources disagree: 2 or 4).
+        #[arg(long, default_value_t = 2)]
+        mode_value: u8,
+        /// Seconds before the previous charging mode is restored (0 = keep).
+        #[arg(long, default_value_t = 10)]
+        restore_after: u64,
+    },
+    /// Try every new setting write in turn, restore each, print a table.
+    /// Never switches off a port that is delivering power.
+    Selftest {
+        #[command(flatten)]
+        target: Target,
+        /// Leave out the experimental custom-profile (power cap) probe.
+        #[arg(long)]
+        no_power_cap: bool,
     },
     /// Print the saved guest ID, creating it on first use.
     GuestId,
@@ -174,24 +265,41 @@ async fn connect(
     Ok(s)
 }
 
+/// One decoded status and the TLVs it came from.
+struct Snapshot {
+    status: a2687::Status,
+    tlvs: Vec<Tlv>,
+}
+
+/// A frame worth a snapshot: one that carries status fields.
+fn snapshot_of(i: Incoming) -> Option<Snapshot> {
+    let status = i.a2687_status()?;
+    Some(Snapshot {
+        status,
+        tlvs: i.tlvs,
+    })
+}
+
 /// Read one snapshot with `02 00`; fall back to the next push with status
-/// fields if the reply does not come.
-async fn read_status(s: &mut Session) -> Result<a2687::Status, Fail> {
+/// fields if the reply does not come. Frames queued earlier are dropped
+/// first so that a stale push is never taken for the answer.
+async fn read_snapshot(s: &mut Session) -> Result<Snapshot, Fail> {
+    while s.recv(Duration::ZERO).await?.is_some() {}
     let body = requests::get_all_info(StatusBody::Public, now());
     if let Some(r) = s
         .request(FUNCTION_TELEMETRY, GET_ALL_INFO, &body, REPLY_TIMEOUT)
         .await?
     {
-        if let Some(st) = r.a2687_status() {
-            return Ok(st);
+        if let Some(snap) = snapshot_of(r) {
+            return Ok(snap);
         }
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
         match s.recv(left).await? {
             Some(i) => {
-                if let Some(st) = i.a2687_status() {
-                    return Ok(st);
+                if let Some(snap) = snapshot_of(i) {
+                    return Ok(snap);
                 }
             }
             None => break,
@@ -200,30 +308,229 @@ async fn read_status(s: &mut Session) -> Result<a2687::Status, Fail> {
     Err(Fail("no status reply or push arrived".into(), 1))
 }
 
+async fn read_status(s: &mut Session) -> Result<a2687::Status, Fail> {
+    Ok(read_snapshot(s).await?.status)
+}
+
+/// Send one setting write and wait for its acknowledgement.
+async fn send_write(s: &mut Session, w: &Write) -> Result<Option<Incoming>, Fail> {
+    Ok(s.request(
+        FUNCTION_TELEMETRY,
+        w.opcode(),
+        &w.body(now()),
+        REPLY_TIMEOUT,
+    )
+    .await?)
+}
+
+fn label_of<T: Choice>(v: Option<u8>) -> String {
+    match v {
+        None => "-".into(),
+        Some(x) => match T::from_wire(x) {
+            Some(c) => format!("{} ({x})", c.key()),
+            None => format!("unknown ({x})"),
+        },
+    }
+}
+
 fn print_status(st: &a2687::Status) {
     let fw = st
         .firmware
         .map(|f| f.to_string())
         .unwrap_or_else(|| "-".into());
-    println!("  firmware    {fw}");
+    println!("  firmware        {fw}");
     match st.brightness {
-        Some(b) => println!("  brightness  {b} %"),
-        None => println!("  brightness  -"),
+        Some(b) => println!("  brightness      {b} %"),
+        None => println!("  brightness      -"),
     }
-    for (name, p) in PORT_NAMES.iter().zip(st.ports.iter()) {
-        match p {
-            None => println!("  {name}          -"),
+    println!(
+        "  screen-timeout  {}",
+        label_of::<ScreenOffTime>(st.screen_off)
+    );
+    println!(
+        "  orientation     {}",
+        label_of::<Orientation>(st.orientation)
+    );
+    println!(
+        "  auto-rotate     {}",
+        match st.auto_rotate {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "-",
+        }
+    );
+    println!(
+        "  charging-mode   {}",
+        label_of::<ChargingMode>(st.charging_mode)
+    );
+    for (i, name) in PORT_NAMES.iter().enumerate() {
+        let switch = match st.controls[i] {
+            Some(c) if c.on => "on ",
+            Some(_) => "off",
+            None => "-  ",
+        };
+        match st.ports[i] {
+            None => println!("  {name}  output {switch}  -"),
             Some(p) if p.active() => println!(
-                "  {name}          active  {:.3} V  {:.3} A  {:.2} W",
+                "  {name}  output {switch}  active  {:.3} V  {:.3} A  {:.2} W",
                 p.volts(),
                 p.amps(),
                 p.watts()
             ),
-            Some(_) => println!("  {name}          idle"),
+            Some(_) => println!("  {name}  output {switch}  idle"),
         }
     }
     if let Some(cw) = st.total_centiwatts() {
-        println!("  total       {:.2} W", f64::from(cw) / 100.0);
+        println!("  total           {:.2} W", f64::from(cw) / 100.0);
+    }
+}
+
+/// The RESULT line for a single write, and whether it counts as success.
+fn result_line(
+    w: &Write,
+    before: Option<u8>,
+    after: Option<u8>,
+    ack: Option<u8>,
+) -> (String, bool) {
+    let tlv = w.reflecting_tlv();
+    let want = w.expected();
+    let show = |v: Option<u8>| v.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+    if let Some(code) = ack.filter(|c| *c != 0) {
+        return (
+            format!(
+                "RESULT: the charger refused the {} write with status 0x{code:02X}; {tlv} is {}.",
+                w.setting(),
+                show(after)
+            ),
+            false,
+        );
+    }
+    match (after, before) {
+        (None, _) => (
+            format!("RESULT: {tlv} is missing from the status, so the write cannot be confirmed."),
+            false,
+        ),
+        (Some(a), Some(b)) if a == want && b != want => (
+            format!(
+                "RESULT: {tlv} changed {b} -> {a}: the {} write works.",
+                w.setting()
+            ),
+            true,
+        ),
+        (Some(a), _) if a == want => (
+            format!(
+                "RESULT: {tlv} is {a}, but it already was; pick a different value to see a change."
+            ),
+            true,
+        ),
+        (Some(a), b) => (
+            format!(
+                "RESULT: {tlv} did not change to {want} (before {}, after {a}).",
+                show(b)
+            ),
+            false,
+        ),
+    }
+}
+
+/// Write one setting and confirm it from status.
+async fn write_flow(s: &mut Session, w: Write) -> Result<a2687::Status, Fail> {
+    let before = read_status(s).await?;
+    println!(
+        "{} before: {} = {}",
+        w.setting(),
+        w.reflecting_tlv(),
+        w.observed(&before)
+            .map(|v| v.to_string())
+            .unwrap_or("missing".into())
+    );
+    println!(
+        "writing {:04X} {} {} ...",
+        w.opcode(),
+        w.setting(),
+        w.value_text()
+    );
+    let ack = send_write(s, &w).await?;
+    println!("  {}", describe_reply(&ack));
+    tokio::time::sleep(selftest::SETTLE).await;
+    let after = read_status(s).await?;
+    println!("status after the write:");
+    print_status(&after);
+    let code = ack.as_ref().and_then(|a| a.status).map(|s| s.to_wire());
+    let (line, ok) = result_line(&w, w.observed(&before), w.observed(&after), code);
+    if ok {
+        println!("{line}");
+        Ok(after)
+    } else {
+        Err(Fail(line, 1))
+    }
+}
+
+async fn cmd_write(t: Target, w: Write, allow_active: bool) -> Result<(), Fail> {
+    let (id, what) = resolve_id(&t)?;
+    let mut s = connect(&t, &id, what, safety::for_write(&w), &options(t.verbose)).await?;
+    let r = async {
+        if let Write::PortSwitch { port, on: false } = w {
+            let st = read_status(&mut s).await?;
+            if let Some(p) = st.ports[port.index()].filter(|p| p.active()) {
+                if !allow_active {
+                    return Err(Fail(
+                        format!(
+                            "{port} is delivering {:.1} W; switching it off would cut that \
+                             device off. Re-run with --allow-active to do it anyway.",
+                            p.watts()
+                        ),
+                        2,
+                    ));
+                }
+            }
+        }
+        write_flow(&mut s, w).await.map(|_| ())
+    }
+    .await;
+    s.close().await;
+    r
+}
+
+async fn cmd_power_cap(t: Target, c: CustomPower, restore_after: u64) -> Result<(), Fail> {
+    let (id, what) = resolve_id(&t)?;
+    let w = Write::CustomPower(c);
+    let mut s = connect(&t, &id, what, safety::for_write(&w), &options(t.verbose)).await?;
+    println!("EXPERIMENTAL custom-profile write (low confidence, see protocol doc §16).");
+    let r = async {
+        let original = read_status(&mut s)
+            .await?
+            .charging_mode
+            .and_then(ChargingMode::from_wire);
+        let applied = write_flow(&mut s, w).await;
+        if restore_after > 0 {
+            match original {
+                Some(m) => {
+                    println!(
+                        "restoring charging mode {} in {restore_after} s ...",
+                        m.key()
+                    );
+                    tokio::time::sleep(Duration::from_secs(restore_after)).await;
+                    write_flow(&mut s, Write::ChargingMode(m)).await?;
+                }
+                None => println!("the previous charging mode is unknown; not restoring it."),
+            }
+        }
+        applied.map(|_| ())
+    }
+    .await;
+    s.close().await;
+    r
+}
+
+async fn cmd_selftest(t: Target, power_probe: bool) -> Result<(), Fail> {
+    let (id, what) = resolve_id(&t)?;
+    let mut s = connect(&t, &id, what, safety::SELFTEST, &options(t.verbose)).await?;
+    let r = selftest::run(&mut s, power_probe).await;
+    s.close().await;
+    match r? {
+        true => Ok(()),
+        false => Err(Fail(String::new(), 1)),
     }
 }
 
@@ -439,6 +746,45 @@ async fn main() -> ExitCode {
     let r = match cli.cmd {
         Cmd::Status(t) => cmd_status(t).await,
         Cmd::Brightness { target, percent } => cmd_brightness(target, percent).await,
+        Cmd::Port {
+            target,
+            port,
+            state,
+            allow_active,
+        } => {
+            let w = Write::PortSwitch {
+                port,
+                on: state.on(),
+            };
+            cmd_write(target, w, allow_active).await
+        }
+        Cmd::ChargingMode { target, mode } => {
+            cmd_write(target, Write::ChargingMode(mode), false).await
+        }
+        Cmd::ScreenTimeout { target, time } => {
+            cmd_write(target, Write::ScreenOff(time), false).await
+        }
+        Cmd::Orientation { target, direction } => {
+            cmd_write(target, Write::Orientation(direction), false).await
+        }
+        Cmd::AutoRotate { target, state } => {
+            cmd_write(target, Write::AutoRotate(state.on()), false).await
+        }
+        Cmd::PowerCap {
+            target,
+            c1,
+            c2,
+            c3,
+            mode_value,
+            restore_after,
+        } => match CustomPower::new(mode_value, [c1, c2, c3]) {
+            Ok(c) => cmd_power_cap(target, c, restore_after).await,
+            Err(e) => Err(Fail(e, 2)),
+        },
+        Cmd::Selftest {
+            target,
+            no_power_cap,
+        } => cmd_selftest(target, !no_power_cap).await,
         Cmd::GuestId => cmd_guest_id(),
         Cmd::Bind {
             target,
@@ -451,7 +797,9 @@ async fn main() -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail(msg, code)) => {
-            eprintln!("{msg}");
+            if !msg.is_empty() {
+                eprintln!("{msg}");
+            }
             ExitCode::from(code)
         }
     }
@@ -477,6 +825,96 @@ mod tests {
             Verdict::NotApplied { now: Some(80) }
         );
         assert_eq!(verdict(None, 50, None), Verdict::NotApplied { now: None });
+    }
+
+    #[test]
+    fn result_lines() {
+        let w = Write::ScreenOff(ScreenOffTime::Min5);
+        let (l, ok) = result_line(&w, Some(1), Some(2), Some(0));
+        assert!(ok);
+        assert_eq!(
+            l,
+            "RESULT: A8 changed 1 -> 2: the screen-timeout write works."
+        );
+        let (l, ok) = result_line(&w, Some(2), Some(2), None);
+        assert!(ok && l.contains("already was"));
+        let (l, ok) = result_line(&w, Some(1), Some(1), Some(0));
+        assert!(!ok);
+        assert_eq!(l, "RESULT: A8 did not change to 2 (before 1, after 1).");
+        let (l, ok) = result_line(&w, Some(1), Some(1), Some(4));
+        assert!(!ok && l.contains("refused") && l.contains("0x04"));
+        let (l, ok) = result_line(&w, None, None, Some(0));
+        assert!(!ok && l.contains("missing"));
+        let p = Write::PortSwitch {
+            port: Port::new(2).unwrap(),
+            on: false,
+        };
+        let (l, ok) = result_line(&p, Some(1), Some(0), Some(0));
+        assert!(ok);
+        assert!(l.starts_with("RESULT: AE[1] changed 1 -> 0"));
+    }
+
+    #[test]
+    fn setting_subcommands_parse() {
+        let parse = |args: &[&str]| {
+            let mut v = vec!["prime-ctl"];
+            v.extend_from_slice(args);
+            v.extend_from_slice(&["--user-id", "x"]);
+            Cli::try_parse_from(v)
+        };
+        let m = "AA:BB:CC:DD:EE:FF";
+        assert!(matches!(
+            parse(&["port", m, "c2", "off"]).unwrap().cmd,
+            Cmd::Port { port, state: OnOff::Off, allow_active: false, .. } if port.index() == 1
+        ));
+        assert!(parse(&["port", m, "C4", "off"]).is_err());
+        assert!(matches!(
+            parse(&["charging-mode", m, "standard"]).unwrap().cmd,
+            Cmd::ChargingMode {
+                mode: ChargingMode::Standard,
+                ..
+            }
+        ));
+        assert!(parse(&["charging-mode", m, "custom"]).is_err());
+        assert!(matches!(
+            parse(&["screen-timeout", m, "30min"]).unwrap().cmd,
+            Cmd::ScreenTimeout {
+                time: ScreenOffTime::Min30,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["orientation", m, "left"]).unwrap().cmd,
+            Cmd::Orientation {
+                direction: Orientation::Left,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["auto-rotate", m, "on"]).unwrap().cmd,
+            Cmd::AutoRotate {
+                state: OnOff::On,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["power-cap", m, "--c1", "65", "--c2", "0", "--c3", "0"])
+                .unwrap()
+                .cmd,
+            Cmd::PowerCap {
+                c1: 65,
+                mode_value: 2,
+                restore_after: 10,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["selftest", m]).unwrap().cmd,
+            Cmd::Selftest {
+                no_power_cap: false,
+                ..
+            }
+        ));
     }
 
     #[test]
