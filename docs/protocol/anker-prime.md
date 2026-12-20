@@ -28,22 +28,22 @@ Several public projects drive a real A2687. We read them for facts only and wrot
 - didim99's A2687 tool (MIT; marks its tested settings VERIFIED).
 - [thomluther/anker-solix-api](https://github.com/thomluther/anker-solix-api) (MIT): Anker cloud login encryption and endpoints.
 - Anker's public FAQ and product manuals (e.g. the 7 s reset button hold), and its product pages for the port lists of §2.1: [A2345](https://www.anker.com/products/a2345-anker-prime-charger-250w-6-ports-ganprime), [A91B2](https://www.anker.com/products/a91b2-anker-prime-charging-station-240w-8-in-1), [A1340](https://www.anker.com/products/a1340-250w-power-bank).
-- jonnytest1's `docs/bluetooth-devices.md` (same repository as above): an A2687 advert, serial hints and the model short codes (§2.1).
+- jonnytest1's `docs/bluetooth-devices.md` (same repository as above): an A2687 advert, serial hints, and the model short codes (§2.1).
 
-Licences: Hyper-Beast, LYJW131 and silviot have no licence file and AnkerLinker is PolyForm Noncommercial, so we took facts only and wrote our own code. djui/ankered, jonnytest1, didim99 and anker-solix-api are MIT.
+Licenses: Hyper-Beast, LYJW131, and silviot have no license file and AnkerLinker is PolyForm Noncommercial, so we took facts only and wrote our own code. djui/ankered, jonnytest1, didim99, and anker-solix-api are MIT.
 
 ---
 
 ## 2. Prime model list
 
-Each row gives the model's code, name, the advertised service and GATT UUIDs. The "short code" is a `B4xx` code associated with each model; its role (possibly in advertising, or in the A1903's bound-device list) is unknown.
+Each row gives the model's code, name, the advertised service, and GATT UUIDs. The "short code" is a `B4xx` code associated with each model; its role (possibly in advertising, or in the A1903's bound-device list) is unknown.
 
 | PN | Name | Short code | Frame format | GATT service / write / notify | Conf. |
 |---|---|---|---|---|---|
 | A2345 | 250W Prime Charger | B402 | ZX, opcodes §6.1 | `8c850001/2/3-0302-41c5-b46e-cf057c562025`, adv service `0000FF09` | Unverified |
 | A91B2 | 240W Charging Station | B401 | ZX, opcodes §6.1 | same 8c85… set, `FF09` | Unverified |
 | A1340 | Prime Power Bank (27650, 250W) | — | ZX, opcodes §6.2 | `22150001/2/3-4002-81c5-b46e-cf057c562025`, adv `00002215` | Unverified |
-| A2687 | 160W Prime Charger | B405 | ZX, opcodes §13, §16 | 8c85… set | **Verified** (A2687 v1.6.1.0, 2026-12-20) |
+| A2687 | 160W Prime Charger | B405 | ZX, opcodes §13, §16 | 8c85… set | **Verified** (A2687 v1.6.1.0, December 20, 2026) |
 | A120J | 160W Prime Charger (variant) | — | probably as A2687 | 8c85… set, `FF09` | Unverified |
 | A25X7 | Anker Wireless Charger (Prime 3-in-1) | B408 | ZX at least for firmware update (§7.1) | 8c85… set, `FF09` | Unverified |
 | A1903 | 150W Charging Base (dock for A110x) | B407 | unknown | unknown | Unverified |
@@ -78,7 +78,7 @@ So the six port records of the A2345 status (§6.1, `A4`–`A9`) are presumably 
 - **`0xFF09` is not specific to the Prime chargers.** jonnytest1's `docs/bluetooth-protocol.md` lists the `FF09`/ZX stack as shared by Anker's portable power stations and home batteries as well as the Prime chargers. An `0xFF09` advert alone therefore says "an Anker ZX device", not "an A2687". (Public)
 - The jonnytest1 docs also pair the short codes of the table above with models (B401 = A91B2, B402 = A2345, B403 = A1341, B404 = A110A, B405 = A2687, B406 = A110B, B407 = A1903, B408 = A25X7, B409 = A2692, B40A = A110G) and name the A110A "Prime Power Bank (26K, 300W)", the A110B "(20K, 220W)" and the A1903 "Prime Charging Base (150W, 3 Ports)". (Public)
 
-No public source gives the advert name or manufacturer data of an A2345, A91B2, A1340, A120J or A25X7.
+No public source gives the advert name or manufacturer data of an A2345, A91B2, A1340, A120J, or A25X7.
 
 ### 2.2 How this project identifies and supports each model
 
@@ -87,10 +87,10 @@ No public source gives the advert name or manufacturer data of an A2345, A91B2, 
 | Level | Meaning | Models |
 |---|---|---|
 | Supported | status and the setting writes, tested on hardware | A2687 |
-| ReadOnlyUntested | the handshake and the status read only, labelled "Untested model: read only" | none: no other model's handshake is documented with enough confidence |
+| ReadOnlyUntested | the handshake and the status read only, labeled "Untested model: read only" | none: no other model's handshake is documented with enough confidence |
 | DetectOnly | listed with its name, never connected to | every other model |
 
-A device is identified from its advert (`identify_advert`): a known serial prefix with `0xFF09` (A2687: `AQLD`, `ASHD`), or `0x2215` alone (A1340, the only model known to use it). Anything else advertising `0xFF09`, including an A2687 that advertises `Charging`, is "model not recognised" and is not connected to; a charger in the user's Anker account is identified by the model code the account's device list gives instead.
+A device is identified from its advert (`identify_advert`): a known serial prefix with `0xFF09` (A2687: `AQLD`, `ASHD`), or `0x2215` alone (A1340, the only model known to use it). Anything else advertising `0xFF09`, including an A2687 that advertises `Charging`, is "model not recognized" and is not connected to; a charger in the user's Anker account is identified by the model code the account's device list gives instead.
 
 ---
 
@@ -108,7 +108,7 @@ A device is identified from its advert (`identify_advert`): a known serial prefi
 
 ## 4. Session setup: handshake and encryption
 
-There are three key schemes: **AES V1**, **ECDH** and **Secure ECDH**. Current A2687 firmware uses Secure ECDH (§12).
+There are three key schemes: **AES V1**, **ECDH**, and **Secure ECDH**. Current A2687 firmware uses Secure ECDH (§12).
 
 ### 4.1 Handshake opcodes and payloads
 
@@ -145,7 +145,7 @@ An A2687 replied `A3 = 0x44` (bit 6 set), `A4 = 01`, `A5 = 02`, no `A6`, and use
 
 **AES V1:**
 
-1. Run connect, negotiation, basic info and set capability.
+1. Run connect, negotiation, basic info, and set capability.
 2. Initial key = the first 16 UTF-8 bytes of `userId`. IV = the first 16 bytes of the device serial number (from TLV A4).
 3. `00 22` get AES key: the device returns the session key in A1, which replaces the initial key. The IV stays the serial number.
 4. Bind user (`00 23`), then get all info (`02 00`).
@@ -170,14 +170,14 @@ Cipher AES-128-CBC/PKCS7. **(Public: jonnytest1, djui/ankered)**
 2. Then the same ECDH exchange as above. Key = shared[0..16), **nonce = shared[16..28)**.
 3. User secure authentication (`00 27`).
 
-Cipher **AES-128-GCM**, 128-bit tag, with a **fixed 16-byte AAD** `33 22 11 00 77 66 55 44 BB AA 99 88 FF EE DD CC`. The ciphertext is followed by the tag. **(Verified on A2687 v1.6.1.0, 2026-12-20; Public: LYJW131, djui/ankered)**
+Cipher **AES-128-GCM**, 128-bit tag, with a **fixed 16-byte AAD** `33 22 11 00 77 66 55 44 BB AA 99 88 FF EE DD CC`. The ciphertext is followed by the tag. **(Verified on A2687 v1.6.1.0, December 20, 2026; Public: LYJW131, djui/ankered)**
 
 ### 4.4 Does talking to the device need Anker's cloud?
 
 **No secret from Anker's cloud is used in any of the three handshakes.**
 
 - AES V1 is keyed with the user-ID string itself plus the device's own serial number. The device then hands out the session key. (Unverified)
-- ECDH is anonymous ECDH; Secure ECDH adds a fixed key, nonce and AAD. (**Verified**, A2687)
+- ECDH is anonymous ECDH; Secure ECDH adds a fixed key, nonce, and AAD. (**Verified**, A2687)
 - The cloud can optionally *select* the scheme (§4.2).
 
 **But** the device refuses users other than its owner. Status codes (the first byte of a reply payload):
@@ -224,7 +224,7 @@ offset  size  value
 9+n     1     XOR of bytes 0 .. 8+n
 ```
 
-Magic, length, checksum and encrypted flag: **Verified** (A2687). Byte 4–6 meanings: Unverified.
+Magic, length, checksum, and encrypted flag: **Verified** (A2687). Byte 4–6 meanings: Unverified.
 
 The bits of the opcode's first byte:
 
@@ -350,7 +350,7 @@ Status:
   - `03 10` button rotation
   - `03 11` theme download
 
-**How much of this is public.** None of §6.1 comes from a capture of an A2345 or A91B2: the public projects of §1 all drive A2687s. The A2687 confirms the frame, the `02 xx`/`0A xx` pairing, the port-record scaling and several opcodes that both families share (`02 04` brightness, `02 07` port switch, the screensaver transfer), but not the A2345 status TLVs, the A2345 handshake bodies (§4.1) or which key scheme these models use.
+**How much of this is public.** None of §6.1 comes from a capture of an A2345 or A91B2: the public projects of §1 all drive A2687s. The A2687 confirms the frame, the `02 xx`/`0A xx` pairing, the port-record scaling, and several opcodes that both families share (`02 04` brightness, `02 07` port switch, the screensaver transfer), but not the A2345 status TLVs, the A2345 handshake bodies (§4.1) or which key scheme these models use.
 
 **Decoded, not used (`prime_proto::a2345`).** The all-info TLVs above are decoded by pure, unit-tested functions: firmware text `A2`, error `A3`, the six port records `A4`–`A9` (with or without the type byte, 7–10 bytes), the control records `AA`–`AE` kept raw, `AF`–`B3`, `B6`, the `B7` capabilities, `BD` as VID/PID pairs (layout borrowed from the A2687's `B4`) and `FE`. `prime-probe` prints this decoding when a status reply carries a text `A2`. The app never connects to these models; to look at one, use the read-only `prime-probe` (never `prime-ctl`, which writes and assumes an A2687).
 
@@ -374,7 +374,7 @@ The frame and TLV format are the same as above; the opcode family differs: reque
 | `05 05` | buzzer |
 | `05 06` | screen-off time (bit-packed) |
 | `05 07` | indicator LED |
-| `05 08` / `05 09` | charge / discharge optimisation (5 bytes) |
+| `05 08` / `05 09` | charge / discharge optimization (5 bytes) |
 | `05 10` | BLE auto-broadcast |
 | `05 20` | reset (magic `59 3C`) |
 | `05 21` / `05 24` | port info get / set |
@@ -389,7 +389,7 @@ Pushes:
 | `05 23` | screen state |
 | `05 25` | port settings |
 
-All-info TLVs include A2 = charge state, A4–A7 = 4 ports, B3 = battery temperature and B4 = lifetime input/output energy (u24 LE). Field scaling for this model is unknown.
+All-info TLVs include A2 = charge state, A4–A7 = 4 ports, B3 = battery temperature, and B4 = lifetime input/output energy (u24 LE). Field scaling for this model is unknown.
 
 ### 6.3 A2687/A120J, A25X7, A1903, A110x, A1341, A269x: Anker's setting names
 
@@ -420,7 +420,7 @@ Everything in this section is **Unverified** unless marked.
 | A2687, A25X7 | MQTT `otaCommand` | as A2345 (§7.4) |
 | A91B2 | MQTT `otaCommand` | none known |
 | A1340 | n/a | single image (§7.5) |
-| A1903, A110x and the other models of §6.3 | Wi-Fi OTA | wire format unknown |
+| A1903, A110x, and the other models of §6.3 | Wi-Fi OTA | wire format unknown |
 
 The A2345 uses the BLE path unless it is on Wi-Fi, with a 20 ms MCU packet interval; the A2687 uses 120 ms. The MQTT path is used only when the device is on Wi-Fi, and cannot be used without Anker's cloud: `otaCommand` is MQTT cmd 6, with payload `{device_sn, account_id}`.
 
@@ -493,7 +493,7 @@ Sequence:
 Clarifications (from working through the sequence above; none checked on a device):
 
 - **Final push opcode.** This section says the result arrives as `04 06`; §6.1 lists `03 06` as the A2345's "OTA progress" push. Which one the A2687 sends is unknown; accept both. (Unverified)
-- **CRC-32/XZ** has the same parameters as the common zlib/PNG CRC-32 (reflected polynomial 0x04C11DB7, init and final XOR 0xFFFFFFFF; check value `CBF43926` for "123456789"). It is sent only for the module image. (Public: the CRC catalogue; that the device uses it is Unverified)
+- **CRC-32/XZ** has the same parameters as the common zlib/PNG CRC-32 (reflected polynomial 0x04C11DB7, init and final XOR 0xFFFFFFFF; check value `CBF43926` for "123456789"). It is sent only for the module image. (Public: the CRC catalog; that the device uses it is Unverified)
 - **Frame size.** OTA data is sent encrypted with the session GCM key, so each frame is 10 header/checksum bytes + plaintext + 16 tag bytes. An MCU data request with the default 120-byte chunk, in the §16 envelope, is 137 bytes of plaintext, so 163 bytes on the wire: one write at the A2687's ATT MTU of 295 (at most 292 bytes per write), with no §5.4 fragmentation. The largest chunk that still fits one write is 249 bytes (MCU) or 262 bytes (module). (Arithmetic; the envelope is a guess, below)
 - **Not given here, so guessed by `prime-ctl ota` (§7.7):** the body of `00 89`; whether the MCU bodies use typed TLVs behind `A1 01 21` and the `FE 04` trailer (the doc's tags start at `A2`, which fits that envelope); whether packet indexes start at 0; the window size between acks; which `08 89` `A2` value means "ready" and which `04 06` `A4` value means success.
 
@@ -533,7 +533,7 @@ The commands use function byte 17, encrypted.
 
 ### 7.7 What `prime-ctl ota` does (A2687 only, untested on hardware)
 
-Implemented in `prime_proto::ota` (sans-I/O builders, parsers and transfer state machine, unit-tested against a simulated charger) and `prime-ctl ota`. Every choice below that §7.4 does not make is a guess; the code marks them the same way.
+Implemented in `prime_proto::ota` (sans-I/O builders, parsers, and transfer state machine, unit-tested against a simulated charger) and `prime-ctl ota`. Every choice below that §7.4 does not make is a guess; the code marks them the same way.
 
 | Step | What is sent or expected | Conf. |
 |---|---|---|
@@ -548,7 +548,7 @@ Implemented in `prime_proto::ota` (sans-I/O builders, parsers and transfer state
 | Result | `04 06` or `03 06` push (`A3` %, `A4` result), up to 60 s after the last ack. Then it waits the reboot time (`08 89` `A4`, read as seconds, 10–300 s; else 60 s), reconnects read-only and compares the firmware version: only a changed version counts as success | Unverified |
 | Ctrl-C | Stops at once and sends nothing more: no abort or end command is documented | — |
 
-**The app** (experimental, untested on a charger) runs the same checks and transfer through the shared `prime-update` crate, with stricter locks: MCU image only (no module image, no `--allow-old`), the model must be Supported, and the serial typed in a confirmation dialog must match the one the charger reports on the transfer's own session. That session's allowlist holds only status, `00 89`, `00 63` and `00 64` and exists only for the confirmed transfer; the app's normal lists refuse every update request. Cancel stops sending at once, as Ctrl-C does. Afterwards the app reconnects read-only and reports success only if the firmware version changed.
+**The app** (experimental, untested on a charger) runs the same checks and transfer through the shared `prime-update` crate, with stricter locks: MCU image only (no module image, no `--allow-old`), the model must be Supported, and the serial typed in a confirmation dialog must match the one the charger reports on the transfer's own session. That session's allowlist holds only status, `00 89`, `00 63`, and `00 64` and exists only for the confirmed transfer; the app's normal lists refuse every update request. Cancel stops sending at once, as Ctrl-C does. Afterward the app reconnects read-only and reports success only if the firmware version changed.
 
 ---
 
@@ -602,14 +602,14 @@ These findings come from the projects in §1. Most have since been confirmed on 
 **What they confirm:**
 
 - The A2687 speaks the ZX frames of §5.1 (`FF 09`, LE length, XOR checksum, flag `0x40` = encrypted, `0x08` = response) over the 8c85 GATT set. This settles §6.3/§10.6 for the A2687, at least for the handshake and status. Writes are without response.
-- Secure-scheme constants (§4.3): key `B8FF…0559`, nonce `6BA3…5D1F` and AAD `3322…DDCC` are exact. **The nonce is the 12-byte buffer and the AAD the 16-byte constant** (§10.3). The tag is appended. After ECDH (P-256, 64-byte X‖Y in A1 of `00 21`), the session key is secret[0..16) and the nonce secret[16..28), with no KDF.
+- Secure-scheme constants (§4.3): key `B8FF…0559`, nonce `6BA3…5D1F`, and AAD `3322…DDCC` are exact. **The nonce is the 12-byte buffer and the AAD the 16-byte constant** (§10.3). The tag is appended. After ECDH (P-256, 64-byte X‖Y in A1 of `00 21`), the session key is secret[0..16) and the nonce secret[16..28), with no KDF.
 - The legacy ECDH scheme: AES-128-CBC with key secret[0..16) and IV secret[16..32) (jonnytest1). djui/ankered falls back to it when the GCM handshake gets no answer. A published capture of an older A2687 firmware shows the §4.1 handshake in **plaintext**, with `A2` = a 36-character user ID, and then CBC.
 - Status codes work as described in §4.4: write acknowledgements start with a status byte (`00 A1 01 31 …` = success, `04 …` = parameter error).
 
 **What they correct or add:**
 
-- **The handshake is encrypted from the first frame on current A2687 firmware.** `00 01`, `00 03`, `00 29`, `00 05` and `00 21` are all sent with the fixed GCM key (byte 7 `|= 0x40`). Only after `00 21` does the session key take over. Order: `00 01 → 00 03 → 00 29 → 00 05 → 00 21 → 00 22 → 00 27`. Older firmware sends connect, negotiation and pubkey in cleartext.
-- **Request bodies differ from §4.1.** `00 01`, `00 03` and `00 29` carry no `A2` user ID. `00 05` is `A1 ts, A3 20, A4 29 01, A5 44, A6 02`. `00 22` is not "get AES key" but `A1 ts, A3 80 8F FF FF` (i32 −28800, the POSIX offset of UTC+8), `A5 "CST-8"`, and gets no reply. `00 27` is `A1 ts, A2 <account ID>`, also with no reply.
+- **The handshake is encrypted from the first frame on current A2687 firmware.** `00 01`, `00 03`, `00 29`, `00 05`, and `00 21` are all sent with the fixed GCM key (byte 7 `|= 0x40`). Only after `00 21` does the session key take over. Order: `00 01 → 00 03 → 00 29 → 00 05 → 00 21 → 00 22 → 00 27`. Older firmware sends connect, negotiation, and pubkey in cleartext.
+- **Request bodies differ from §4.1.** `00 01`, `00 03`, and `00 29` carry no `A2` user ID. `00 05` is `A1 ts, A3 20, A4 29 01, A5 44, A6 02`. `00 22` is not "get AES key" but `A1 ts, A3 80 8F FF FF` (i32 −28800, the POSIX offset of UTC+8), `A5 "CST-8"`, and gets no reply. `00 27` is `A1 ts, A2 <account ID>`, also with no reply.
 - **`00 27` needs the real Anker account ID.** This is a 40-character lowercase hex string, the `uid` header of the app's HTTPS calls. Without `00 27`, the charger answers `02 00` but never starts the 1 Hz `03 00` push stream or answers `02 0A`. The sources disagree on whether any 40-character ID works ("the ID only marks the session", LYJW131 README) or only the owner's (A/B test in `docs/charger.md`). The ID is not stored on the device. Our test (§12) found that only the owner's ID works.
 - **Bind `00 23` is not used** by any of these A2687 implementations.
 - **Function type (byte 6) is `0x0F` for post-handshake commands** (`02 00`, `02 0A`, settings, screensaver) and `0x01` for the handshake. Device frames vary bytes 4–6 (`03 01 0F`, `03 01 11`).
@@ -619,7 +619,7 @@ These findings come from the projects in §1. Most have since been confirmed on 
 - Some firmware prefixes multi-part reports with one extra byte before the ciphertext (AnkerLinker retries GCM on `body[1:]`). This is presumably the §5.4 fragment marker; jonnytest1 reads it as high nibble = index, low nibble = total.
 - Advertised name prefix `ASHDJW…` (A2687).
 
-## 12. Live test: A2687, firmware v1.6.1.0 (2026-12-20)
+## 12. Live test: A2687, firmware v1.6.1.0 (December 20, 2026)
 
 `prime-probe probe <MAC> --try-status` (defaults: `--scheme auto`, GCM layout nonce-aad, write-without-response), run from rootless Podman on a Fedora Silverblue host via BlueZ. One A2687, bound to the account whose ID was supplied, no loads plugged in. Everything below is **confirmed on hardware**.
 
@@ -644,7 +644,7 @@ These findings come from the projects in §1. Most have since been confirmed on 
 
 **Under load** (second run, one device charging from C1, about 78 W):
 - **C1 record:** `A5 = 04 | 01 | 90 4E | 4D 0F | B7 1E`. That's type 4, then active = 1, then u16 LE millivolts (0x4E90 = 20112 mV), u16 LE milliamps (0x0F4D = 3917 mA), and u16 LE centiwatts (0x1EB7 = 7863 = 78.63 W).
-  - 20.112 V × 3.917 A = 78.78 W, which agrees with the reported power to within 0.2 %.
+  - 20.112 V × 3.917 A = 78.78 W, which agrees with the reported power to within 0.2%.
   - **Confirmed layout:** `type(04), active u8, mV u16, mA u16, cW u16`, all little-endian.
 - **C1 descriptor `AC`:** the second-to-last byte changes from `03` (idle) to `02` (charging). Probably a per-port state (but see §16.2: it is the cable class).
 - **`B4`:** C1's VID/PID pair changes from `FAFF FBFF` (no device) to `0000 0000`, i.e. a device is attached but unidentified.
@@ -656,7 +656,7 @@ Still open: what `A1 = 30` in the refusal means, how to bind an unbound or reset
 
 ## 13. A2687 screen brightness write (`02 04`)
 
-**Confirmed on hardware (2026-12-20, A2687 v1.6.1.0, `prime-ctl brightness … 40`):** the charger acked with `4A 04`, status 0x00, and status `A9` read back 80 → 40. The screen changed.
+**Confirmed on hardware (December 20, 2026, A2687 v1.6.1.0, `prime-ctl brightness … 40`):** the charger acked with `4A 04`, status 0x00, and status `A9` read back 80 → 40. The screen changed.
 
 Implemented in `prime_proto::requests::set_brightness` and `crates/prime-ctl`. **Not yet run on the user's charger.**
 
@@ -664,14 +664,14 @@ Implemented in `prime_proto::requests::set_brightness` and `crates/prime-ctl`. *
 |---|---|---|---|
 | Opcode | `02 04` (`42 04` with the encrypted flag) | A2345 `02 04` (§6.1, ack `0A 04`); Hyper-Beast's findings (official enum: "screen brightness `0x0204`, `lcdBacklightBrightness` percent"); AnkerLinker `CmdScreenBright = 0x0204`; djui/ankered tests assert command `0x4204` | **Verified**; Public |
 | Function byte | `0x0F` (as every post-handshake A2687 command) | AnkerLinker `sendCommand(0x0f, ...)`, djui `group: 0x0F`, Hyper-Beast `sendEncryptedCommand(0x0F, ...)` | **Verified**; Public |
-| Body | `A1 01 21`, `A2 02 01 <percent>` (typed u8), `FE 04 <u32 LE unix time>` (bare trailer) | the "single-value envelope": djui `singleValueFields` and its test (`A2 = 01 4B` for 75 %), AnkerLinker `SingleValueTLV`, LYJW131 `docs/charger.md` ("`0x0204` with the official single-value envelope ... does change `0xA9`") and `NOTES.md` ("`FE 04 <epoch>` ... Brightness uses that") | **Verified**; Public |
-| Example (75 %, t = 1) | `a1 01 21 a2 02 01 4b fe 04 01 00 00 00` | our unit test, matching djui's published plaintext | Public |
+| Body | `A1 01 21`, `A2 02 01 <percent>` (typed u8), `FE 04 <u32 LE unix time>` (bare trailer) | the "single-value envelope": djui `singleValueFields` and its test (`A2 = 01 4B` for 75%), AnkerLinker `SingleValueTLV`, LYJW131 `docs/charger.md` ("`0x0204` with the official single-value envelope ... does change `0xA9`") and `NOTES.md` ("`FE 04 <epoch>` ... Brightness uses that") | **Verified**; Public |
+| Example (75%, t = 1) | `a1 01 21 a2 02 01 4b fe 04 01 00 00 00` | our unit test, matching djui's published plaintext | Public |
 | Reply | `0A 04` (`4A 04`), payload starts with a status byte (`00` = success) | Hyper-Beast response enum, djui "Screen brightness acknowledged" | **Verified** |
 | Readback | status TLV `A9` (typed u8, `01 50` = 80) in `02 00` and in the `03 00` pushes | §12 (live value 80); LYJW131 saw `A9` change after the write | **Verified** |
 | Range | 0–100 per the status field. Public UIs use a lower minimum: djui clamps to 25–100, AnkerLinker's slider is 10–100 (step 5), the WebBLE page 5–100 (step 5). Whether 0 turns the screen off or is clamped by the firmware is untested. | — | Unverified for < 25 |
 | Account | applies with `00 27` `A2` = the bound account ID alone; `A3` (the official "password") is not needed | LYJW131 `NOTES.md` | **Verified**; Public |
 
-LYJW131 tested on a unit reporting module version `v0.0.5.1`; djui and AnkerLinker do not state firmware versions. The user's charger is v1.6.1.0 (module `v0.0.5.2`). Licences: see §1.
+LYJW131 tested on a unit reporting module version `v0.0.5.1`; djui and AnkerLinker do not state firmware versions. The user's charger is v1.6.1.0 (module `v0.0.5.2`). Licenses: see §1.
 
 ## 14. Binding a charger to an ID ("guest mode")
 
@@ -679,8 +679,8 @@ The charger answers only the ID it is bound to (§12). The official app without 
 
 What is known:
 
-- **The official A2687 handshake has no `00 23`.** Hyper-Beast's findings list the GCM handshake commands as `0001`, `0003`, `0029`, `0005`, `0021`, `0022` and `0027` (`A1` timestamp, `A2` user ID, `A3` password). No bind command appears, and no public A2687 implementation sends `00 23` (§11). (Public)
-- **The A2687 bind action is `02 0A`.** Anker's official enum names `0x020A` "Bluetooth bind success" (Hyper-Beast's findings). Its action `action_bluetooth_bind_success` takes a country code (default "US"), a request source and the charging user ID (the user ID, or the terminal ID as fallback) (Unverified). The bytes public tools send as the "realtime poll" (`A2` = bytes "US", `A3` = bytes ID, `A5` = u8 1, bare `FE`) are exactly that action. The A2345 builds `02 0A` bind success with `A2` = region and `A3` = userId (§6.1). (Public for the opcode; Unverified that it is what binds)
+- **The official A2687 handshake has no `00 23`.** Hyper-Beast's findings list the GCM handshake commands as `0001`, `0003`, `0029`, `0005`, `0021`, `0022`, and `0027` (`A1` timestamp, `A2` user ID, `A3` password). No bind command appears, and no public A2687 implementation sends `00 23` (§11). (Public)
+- **The A2687 bind action is `02 0A`.** Anker's official enum names `0x020A` "Bluetooth bind success" (Hyper-Beast's findings). Its action `action_bluetooth_bind_success` takes a country code (default "US"), a request source, and the charging user ID (the user ID, or the terminal ID as fallback) (Unverified). The bytes public tools send as the "realtime poll" (`A2` = bytes "US", `A3` = bytes ID, `A5` = u8 1, bare `FE`) are exactly that action. The A2345 builds `02 0A` bind success with `A2` = region and `A3` = userId (§6.1). (Public for the opcode; Unverified that it is what binds)
 - The official app sends `02 0A` with the current ID on every connect (Unverified). Our probe sent it with the owner's ID and got `A1 = 31, A2 = 00` (§12; **Verified**).
 - `00 23` (§4.1: `A1` timestamp, `A2` userId, `A3` UTF-8, probably region or user name) is listed for the A2345 family; its `A3` meaning is Unverified.
 - After a reset (hold the button about 7 s, per Anker's FAQ) the charger should accept a new owner. Whether `00 27` with a new ID then succeeds, or returns a status meaning "not bound", is unknown. LYJW131's claim that "any 40-character ID works" and its A/B test (a different ID made the screensaver stop showing) fit an unbound or re-bound unit.
@@ -695,7 +695,7 @@ Confidence that step 2 binds a reset A2687: **medium** (Unverified). If it fails
 
 ## 15. Firmware checks without an account (cloud guest mode)
 
-Question: can update checks be done without signing in, the way the app works without an account? Short answer: **Anker's servers accept guest authentication, but for an A2687 the guest answers were always empty.** Tested 2026-12-20.
+Question: can update checks be done without signing in, the way the app works without an account? Short answer: **Anker's servers accept guest authentication, but for an A2687 the guest answers were always empty.** Tested December 20, 2026.
 
 **Guest authentication:**
 
@@ -730,7 +730,7 @@ Side note for §14: the terminal ID, which the official app uses as the BLE char
 
 ## 16. A2687 settings writes (ports, charging mode, screen)
 
-**Confirmed on hardware (2026-12-20, A2687 v1.6.1.0, `prime-ctl selftest --no-power-cap`, laptop charging from C1 at about 38 W):** every write below was acked with status 0x00 and read back as expected, then restored.
+**Confirmed on hardware (December 20, 2026, A2687 v1.6.1.0, `prime-ctl selftest --no-power-cap`, laptop charging from C1 at about 38 W):** every write below was acked with status 0x00 and read back as expected, then restored.
 - screen-off `02 03` (A8 0 → 1 → 0);
 - orientation `02 0B` (AF 2 → 0 → 2; it also cleared auto-rotate B2, as predicted);
 - auto-rotate `02 0D` (B2 1 → 0 → 1);
@@ -749,14 +749,14 @@ When the charging mode went to standard, C1's descriptor AC also changed its sec
 - **What 0x04 means is unknown.** Perhaps one field, such as the A4 port masks, was rejected while the rest applied.
 - **Whether a limit actually holds a port back was untested here:** C1 drew about 26 W under a 100 W limit.
 
-**Custom profile, enforcement run (`prime-ctl power-cap`, 2026-12-20):** C1 15 W, C2 45 W, C3 0 W, held 20 s with a device on C1.
+**Custom profile, enforcement run (`prime-ctl power-cap`, December 20, 2026):** C1 15 W, C2 45 W, C3 0 W, held 20 s with a device on C1.
 - Before the write, total output read 25.77 W (all of it C1).
 - Acked 0x04 again; AA went 0 → 2.
 - C1 dropped to 0 W (renegotiation), climbed through 4.8 and 11.8 W, then held at **12.1–12.2 W** for the rest of the hold. That is under the 15 W limit and about half of the earlier draw, so **the per-port limit is enforced** (Verified). 12.2 W may be the nearest PD level the device picked under 15 W; a run with a higher limit would show how closely the charger tracks the number.
 - Writing AI (`02 06` 0) acked 0x00 and set AA to 0; output read 0 W right after, as the ports renegotiated again.
 - AB now holds 15/45/0 W, the user's own stored profile.
 
-**Selftest with the profile restore (`prime-ctl selftest`, 2026-12-20):** 17 writes, every one applied and restored. C1 was powering a device (21.5 W), so its switch was skipped.
+**Selftest with the profile restore (`prime-ctl selftest`, December 20, 2026):** 17 writes, every one applied and restored. C1 was powering a device (21.5 W), so its switch was skipped.
 - The stored profile was saved as `AB = 04 00 00 0f 2d 00 3b 3b 00` (15/45/0 W, masks `3b 3b 00`).
 - The test profile 100/30/30 W replaced it. Writing it back in mode 2 and then switching to AI left `AB` byte-identical to the original, masks included (**Verified**). This is how travel mode puts the user's profile back.
 - Both mode-2 writes acked 0x04 and applied, as before.
@@ -779,11 +779,11 @@ When the charging mode went to standard, C1's descriptor AC also changed its sec
 
 Sources:
 
-- **Port on/off.** Same opcode and body in Hyper-Beast's `AnkerPrimeWebBle_A2687.js` and findings (the official enum names `0x0207` `minicharge_SetPortSwitch`, action `action_set_dc_port_switch {portNumber, cSwitchStatus}`), AnkerLinker (`PortPowerTLV`), silviot/anker-bt-charger-webui and djui/ankered. silviot reports port switches **working on hardware, read back from status**, on module firmware v0.0.3.7 and v0.0.5.2 (the user's module version). The A2345 uses the same `02 07` with `A2` = port, `A3` = on (§6.1).
-- **Screen-off time.** Opcode and enum agree in Hyper-Beast, AnkerLinker (`screenOffLabels`), silviot (tested, "reads A8"), djui and didim99 (VERIFIED). LYJW131's push capture has `A8 = 01 01` (1 min).
-- **Orientation and automatic rotation.** Same opcodes and enum in Hyper-Beast, AnkerLinker, silviot (both tested; "reads AF, also clears B2"), djui and didim99 (VERIFIED). **Caution:** didim99 also sends `02 0B` with a bytes-typed `A2 = 04 010003150101000000` as a "realtime trigger". Never send anything but a typed u8 to `02 0B`.
-- **Charging mode.** `0x0206` with `A2` = mode in Hyper-Beast, AnkerLinker, silviot, djui and didim99, all reading it back from `AA` (LYJW131's capture: `AA = 01 00`, AI). silviot did not test mode writes ("they could interrupt charging"); our selftest has (above).
-- Licences: see §1.
+- **Port on/off.** Same opcode and body in Hyper-Beast's `AnkerPrimeWebBle_A2687.js` and findings (the official enum names `0x0207` `minicharge_SetPortSwitch`, action `action_set_dc_port_switch {portNumber, cSwitchStatus}`), AnkerLinker (`PortPowerTLV`), silviot/anker-bt-charger-webui, and djui/ankered. silviot reports port switches **working on hardware, read back from status**, on module firmware v0.0.3.7 and v0.0.5.2 (the user's module version). The A2345 uses the same `02 07` with `A2` = port, `A3` = on (§6.1).
+- **Screen-off time.** Opcode and enum agree in Hyper-Beast, AnkerLinker (`screenOffLabels`), silviot (tested, "reads A8"), djui, and didim99 (VERIFIED). LYJW131's push capture has `A8 = 01 01` (1 min).
+- **Orientation and automatic rotation.** Same opcodes and enum in Hyper-Beast, AnkerLinker, silviot (both tested; "reads AF, also clears B2"), djui, and didim99 (VERIFIED). **Caution:** didim99 also sends `02 0B` with a bytes-typed `A2 = 04 010003150101000000` as a "realtime trigger". Never send anything but a typed u8 to `02 0B`.
+- **Charging mode.** `0x0206` with `A2` = mode in Hyper-Beast, AnkerLinker, silviot, djui, and didim99, all reading it back from `AA` (LYJW131's capture: `AA = 01 00`, AI). silviot did not test mode writes ("they could interrupt charging"); our selftest has (above).
+- Licenses: see §1.
 
 ### 16.2 Status TLVs, updated
 
@@ -804,8 +804,8 @@ Sources:
 
 **No total-power cap or "travel/low-power" mode is known for the A2687.** The only cap is a **custom charging profile** with a per-port limit. Travel mode would have to build one whose port limits add up to about 65 W (e.g. C1 35 W, C2 15 W, C3 15 W, or 65 W on one port with the others off).
 
-- **Body** (Hyper-Beast, "a high-confidence inference rather than a captured official packet"): see 16.1. `A3` is the 5-value list `[profile, autoExit, C1, C2, C3]`, and `A4` gives 3 bytes per port, `[mask, 0, 0]`. The charger stored these values in `AB` (**Verified**). Limits 15–140 W per port and 160 W total come from Hyper-Beast, didim99 and djui (Public).
-- **Mode value:** 2 (**Verified**). Hyper-Beast, AnkerLinker, silviot and djui give 4; didim99 gives 2 ("custom is 2 in the official app"). On our charger 4 left `AA` at 0.
+- **Body** (Hyper-Beast, "a high-confidence inference rather than a captured official packet"): see 16.1. `A3` is the 5-value list `[profile, autoExit, C1, C2, C3]`, and `A4` gives 3 bytes per port, `[mask, 0, 0]`. The charger stored these values in `AB` (**Verified**). Limits 15–140 W per port and 160 W total come from Hyper-Beast, didim99, and djui (Public).
+- **Mode value:** 2 (**Verified**). Hyper-Beast, AnkerLinker, silviot, and djui give 4; didim99 gives 2 ("custom is 2 in the official app"). On our charger 4 left `AA` at 0.
 - **Protocol mask bits** (Hyper-Beast): `01` SCP, `02` UFCS, `04` PD 12 V, `08` PPS 5–11 V, `10` PPS 5–16 V, `20` PPS 4.5–21 V. The default `3B` matches `AB`. didim99 omits `A4` for firmware with its own protocol management.
 - **Leaving custom mode:** write `02 06` with 0 or 1. didim99 says there is no separate exit command; `autoExit` returns the charger to AI mode when the load stops.
 - **Fixed allocation in standard mode** is `02 05` (`A2` = 0/1). The sources disagree on which value is "dual laptop" and which "C1 priority", and no status field is known. Not a cap; not implemented.
@@ -819,10 +819,10 @@ Sources:
 
 ### 16.5 What the app and `prime-ctl` do
 
-- **App** (`net.davidstrauss.PowerManager`): rows for the verified settings (port output, charging mode AI/standard, screen-off time, orientation, automatic rotation). Each shows the reported value and writes, then confirms from status, like brightness. Its allowlist adds `02 03`, `02 06`, `02 07`, `02 0B` and `02 0D`.
-- **App travel mode:** the only place the app sends the custom profile. The allowlist takes `02 06` with a profile only for mode 2 and watts inside the limits in 16.3 (each port 0 or 15–140 W, 160 W total). Before its first write the app saves `AB` and the charging mode (`AA`) to disk. It writes `02 06` with mode 2, profile 1, auto exit off, the computed watts, and the default protocol mask `3B` for each port with a limit (0 for a port at 0 W), and counts the write as applied only when status shows `AA` = 2 and `AB`'s watts match; the 0x04 ack is ignored. When travel mode ends it writes the saved profile back (custom mode with `AB`'s own watts, auto exit and masks, skipped if `AB` already holds them) and then the saved charging mode, the same restore `selftest` does.
+- **App** (`net.davidstrauss.PowerManager`): rows for the verified settings (port output, charging mode AI/standard, screen-off time, orientation, automatic rotation). Each shows the reported value and writes, then confirms from status, like brightness. Its allowlist adds `02 03`, `02 06`, `02 07`, `02 0B`, and `02 0D`.
+- **App travel mode:** the only place the app sends the custom profile. The allowlist takes `02 06` with a profile only for mode 2 and watts inside the limits in 16.3 (each port 0 or 15–140 W, 160 W total). Before its first write the app saves `AB` and the charging mode (`AA`) to disk. It writes `02 06` with mode 2, profile 1, auto exit off, the computed watts, and the default protocol mask `3B` for each port with a limit (0 for a port at 0 W), and counts the write as applied only when status shows `AA` = 2 and `AB`'s watts match; the 0x04 ack is ignored. When travel mode ends it writes the saved profile back (custom mode with `AB`'s own watts, auto exit, and masks, skipped if `AB` already holds them) and then the saved charging mode, the same restore `selftest` does.
 - **`prime-ctl`:** `port`, `charging-mode`, `screen-timeout`, `orientation`, `auto-rotate` (one write each, with read-back and a `RESULT` line); `power-cap` (experimental, restores the mode after 10 s); `selftest`.
-- **`selftest` safety:** it never switches a port that is delivering power (the busiest one is named), and it restores the charging mode about 3 s after changing it. The power-cap step saves `AB` first; afterwards it writes the saved profile back (custom mode with `AB`'s own watts, auto exit and masks), restores the mode again, and prints a `RESULT:` line saying whether `AB` matches what it was (every byte but the active flag). It judges the custom-profile write by the read-back (`AA` = 2 and `AB`'s watts), not by the 0x04 ack. It stops at the first refusal or unexpected read-back and restores, newest first, whatever it changed. Its table prints every status TLV before and each TLV a write changed, so unexplained fields can be matched to settings.
+- **`selftest` safety:** it never switches a port that is delivering power (the busiest one is named), and it restores the charging mode about 3 s after changing it. The power-cap step saves `AB` first; afterward it writes the saved profile back (custom mode with `AB`'s own watts, auto exit, and masks), restores the mode again, and prints a `RESULT:` line saying whether `AB` matches what it was (every byte but the active flag). It judges the custom-profile write by the read-back (`AA` = 2 and `AB`'s watts), not by the 0x04 ack. It stops at the first refusal or unexpected read-back and restores, newest first, whatever it changed. Its table prints every status TLV before and each TLV a write changed, so unexplained fields can be matched to settings.
 
 ---
 
@@ -847,7 +847,7 @@ Hyper-Beast's findings name `0x021F` only as the multi-parameter screensaver com
 
 ### 17.2 Sequence
 
-All three requests use function byte `0x0F` and the session key, like every post-handshake A2687 command. Replies come back as `0A 1F`, `0A 20` and `0A 21`: a result byte, then `A1 01 31`, then (on `0A 21`) `A2` = u16.
+All three requests use function byte `0x0F` and the session key, like every post-handshake A2687 command. Replies come back as `0A 1F`, `0A 20`, and `0A 21`: a result byte, then `A1 01 31`, then (on `0A 21`) `A2` = u16.
 
 1. **`02 1F` select**, 47 bytes: `A1 01 21, A3 02 01 03` (type 3 = custom picture), `A4 05 04 <id u32 LE>, A5 05 04 <CRC u32 LE>, FD 11 00 "SmallChargingUrl"` (a text TLV, type 0), `FE 05 03 <time u32>`. The trailer is the **typed** form, not the bare `FE 04` of the settings writes. A new id gets `11` (no such picture); a stored one gets `00`, and the charger shows it.
 2. **`02 20` start**, 49 bytes: `A1 01 21, A2 02 01 01` (meaning unknown), `A3 05 04 <id>, A4 05 04 <CRC>, A5 05 03 <JPEG size u32>, A6 02 01 0A` (ack every 10 chunks), `A7 03 02 9C 00` (chunk size 156), `A8 03 02 <chunk count u16>, FE 05 03 <time>`. The reply is `00`.
@@ -855,7 +855,7 @@ All three requests use function byte `0x0F` and the session key, like every post
 4. The charger acks after every 10th chunk (`00 A1 01 31 A2 03 02 <next index>`) and after the last (`10 A1 01 31 A2 03 02 <count>`, `10` = stored). The sender must wait for each ack.
 5. After the last ack the charger writes the picture to flash, then switches to it and updates `E1`. silviot sends one more `02 1F` after the upload; ours sends it only if `E1` has not changed within 8 s.
 
-On the wire the three are 73, 75 and 193 bytes (LYJW131), well under the 292-byte limit of an ATT MTU of 295.
+On the wire the three are 73, 75, and 193 bytes (LYJW131), well under the 292-byte limit of an ATT MTU of 295.
 
 ### 17.3 Result codes
 
@@ -869,7 +869,7 @@ On the wire the three are 73, 75 and 193 bytes (LYJW131), well under the 292-byt
 
 ### 17.4 Timing
 
-The public tools wait 150 ms after the select reply, 200 ms after the start reply and 40 ms between chunks that get no ack. They allow 5 s for each ack and 10 s for the last one, because of the flash write; LYJW131 saw 3.6 s for an 8.6 KB picture. `prime-ctl` uses the same values.
+The public tools wait 150 ms after the select reply, 200 ms after the start reply, and 40 ms between chunks that get no ack. They allow 5 s for each ack and 10 s for the last one, because of the flash write; LYJW131 saw 3.6 s for an 8.6 KB picture. `prime-ctl` uses the same values.
 
 ### 17.5 Status TLV `E1`
 
@@ -879,7 +879,7 @@ Ten bytes, sometimes after a `04` type byte: a flag word (seen `00 03` and `80 0
 
 - **`02 22`** "custom screensaver switch" (`A2` = on) appears only in the A2345 table (§6.1). **No public A2687 source uses it** (Unverified). `prime-ctl screensaver on|off` sends `A1 01 21, A2 02 01 <0/1>, FE 04 <time>`, the envelope of the §16 writes, behind `--yes`, and reports which status TLVs changed.
 - **`02 02`** on the A2687 is the language write (`B0`, §16.2), not a screensaver read, so nothing sends it.
-- Our own choices (Unverified, not from any source): the 60 000-byte JPEG cap; the default id 1000 + CRC mod 60000 (the same picture gets the same id again); the letterbox fit; quality steps 85 → 45 if a JPEG is over the cap; and, on a missing ack, an overrun or a short ack, **restarting the whole transfer from `02 20`**, at most twice. No public source resumes from an index.
+- Our own choices (Unverified, not from any source): the 60 000-byte JPEG cap; the default id 1000 + CRC mod 60000 (the same picture gets the same id again); the letterbox fit; quality steps 85 → 45 if a JPEG is over the cap; and, on a missing ack, an overrun, or a short ack, **restarting the whole transfer from `02 20`**, at most twice. No public source resumes from an index.
 - No abort command is known. Stopping leaves a partial picture in a slot that a later upload overwrites (Unverified).
 
 ### 17.7 Open questions for the device
@@ -892,7 +892,7 @@ Ten bytes, sometimes after a `04` type byte: a flag word (seen `00 03` and `80 0
 
 ### 17.8 What `prime-ctl` and the app do
 
-- **`prime-ctl screensaver upload`** converts the picture (applying EXIF orientation, then crop or letterbox, 240×240, JPEG quality 85) and can write a PNG preview of the JPEG decoded again. `--dry-run` sends nothing without an address. With an address it sends only the handshake and `02 00`, and prints `E1`, the module firmware and the MTU. A real upload prints `EXPERIMENTAL` and needs `--yes` until one upload has worked. It reads `E1`, sends select, start and the chunks paced as above, reads `E1` until it shows the new id, and prints a `RESULT` line. Ctrl-C stops sending at once.
+- **`prime-ctl screensaver upload`** converts the picture (applying EXIF orientation, then crop or letterbox, 240×240, JPEG quality 85) and can write a PNG preview of the JPEG decoded again. `--dry-run` sends nothing without an address. With an address it sends only the handshake and `02 00`, and prints `E1`, the module firmware, and the MTU. A real upload prints `EXPERIMENTAL` and needs `--yes` until one upload has worked. It reads `E1`, sends select, start, and the chunks paced as above, reads `E1` until it shows the new id, and prints a `RESULT` line. Ctrl-C stops sending at once.
 - **`screensaver show`** sends `02 1F` for a stored id and CRC. **`screensaver on|off`** send `02 22` (the guess above).
-- Each has its own allowlist: upload = status + `02 1F`/`02 20`/`02 21`, show = status + `02 1F`, on/off = status + `02 22`, dry run = status only. Tests check that `prime-probe`, the app's normal lists, the handshake list and every other `prime-ctl` list refuse all four.
+- Each has its own allowlist: upload = status + `02 1F`/`02 20`/`02 21`, show = status + `02 1F`, on/off = status + `02 22`, dry run = status only. Tests check that `prime-probe`, the app's normal lists, the handshake list, and every other `prime-ctl` list refuse all four.
 - **The app** (experimental, untested on a charger) has a Screen Picture group: a picture chosen through the file chooser, crop or letterbox, a 240×240 preview from the same conversion, and an upload with progress and Cancel. The upload opens a session of its own with status + `02 1F`/`02 20`/`02 21` only (never `02 22`), uses the same driver as `prime-ctl` (`prime-update`), and reports success only when `E1` shows the new id, selecting it once if needed.

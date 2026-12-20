@@ -11,7 +11,7 @@ verification.
   (`/firmware/` is in `.gitignore`).
 
 Code: library `crates/anker-cloud`, CLI `crates/anker-fw`. Protocol notes:
-`docs/protocol/anker-prime.md` §7.2, §7.3, §8 and §15 (guest mode).
+`docs/protocol/anker-prime.md` §7.2, §7.3, §8, and §15 (guest mode).
 
 ## Run with rootless Podman (Fedora Silverblue)
 
@@ -21,7 +21,7 @@ From the repository root:
 podman build -t localhost/anker-fw -f tools/anker-fw/Containerfile .
 mkdir -p firmware
 
-# 1. Log in. Prompts for e-mail and password (the password is not echoed). Prints your account ID.
+# 1. Log in. Prompts for email and password (the password is not echoed). Prints your account ID.
 #    Add --region eu (or --country DE, GB, ...) for a European account.
 podman run --rm -it -v anker-fw-state:/root/.local/state/anker-fw -v ./firmware:/firmware:z localhost/anker-fw login
 
@@ -42,7 +42,7 @@ podman run --rm -it -v anker-fw-state:/root/.local/state/anker-fw localhost/anke
 ```
 
 Add `-v` (verbose) after `localhost/anker-fw` to print every request and response. Tokens,
-the password and the e-mail address are masked, so the output is safe to share.
+the password, and the email address are masked, so the output is safe to share.
 
 Without a container: `cargo run -p anker-fw -- login` (or `task fw:build`). The session is stored in
 `$XDG_STATE_HOME/anker-fw/session.json` (default `~/.local/state/anker-fw/session.json`), mode 0600.
@@ -77,7 +77,7 @@ in `guest.json` next to `session.json` (mode 0600) and reused. `--region` and `-
 as for `login`. The device list needs an account, so pass `--version` (otherwise `1.0.0.0` is sent).
 
 **Limitation:** Anker accepts guest requests (HTTP 200; without the headers it returns 401), but on
-2026-12-20 every guest check for an A2687 came back empty, on both servers, for `v1.6.1.0` and for
+December 20, 2026 every guest check for an A2687 came back empty, on both servers, for `v1.6.1.0` and for
 `1.0.0.0`: no current version, no package. That may be normal for a device no account has bound, or the
 server may filter guests. Until a signed-in check of the same charger shows an update that the guest
 check misses (or vice versa), treat an empty guest answer as "unknown", not as "up to date". The
@@ -96,7 +96,7 @@ tool prints a note when this happens.
 |---|---|
 | Hosts, `/passport/login`, `get_relate_and_bind_devices`, the OTA paths, header names, `gtoken = md5(user_id)`, the OTA response fields | Verified live against Anker's servers |
 | Login body field names `email`, `password`, `client_secret_info.public_key`, and that the password is ECDH-encrypted | Verified live (sign-in works) |
-| The password cipher (P-256 ECDH with Anker's fixed server key, AES-256-CBC, IV = the first 16 bytes of the secret), plus the extra login fields `ab`, `enc`, `time_zone` and `transaction` | From anker-solix-api, which uses them against the live servers |
+| The password cipher (P-256 ECDH with Anker's fixed server key, AES-256-CBC, IV = the first 16 bytes of the secret), plus the extra login fields `ab`, `enc`, `time_zone`, and `transaction` | From anker-solix-api, which uses them against the live servers |
 | Batch OTA body `{"device_list":[{"device_sn","version"}]}`, and the bind-device response shape | From anker-solix-api |
 | Single-check body values (`device_type`, `sub_package`) | Guessed. They are omitted unless you pass them |
 | Guest headers (`X-Terminal-ID`, `X-Auth-TS`, `X-Auth-Token = sha1(ts + secret)`) and `/passport/terminal_id` | Accepted live. Whether guest answers carry real update data is unconfirmed |
@@ -105,8 +105,8 @@ tool prints a note when this happens.
 ## Credits
 
 * [thomluther/anker-solix-api](https://github.com/thomluther/anker-solix-api) (MIT): the login
-  encryption scheme, the server public key, the header set, endpoint shapes and the error-code
-  catalogue. Our Rust code is written from scratch with this as a reference.
+  encryption scheme, the server public key, the header set, endpoint shapes, and the error-code
+  catalog. Our Rust code is written from scratch with this as a reference.
 * [silviot/anker-bt-charger-webui](https://github.com/silviot/anker-bt-charger-webui),
   `tools/firmware.py`: showed the A2687 OTA metadata shape (`children[].full_package`) and that the
   unauthenticated OTA URL returns HTTP 401. That repository has no license file, so we read it for

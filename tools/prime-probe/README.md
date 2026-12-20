@@ -2,8 +2,8 @@
 
 A **read-only** command-line probe for the BLE handshake of Anker Prime chargers,
 written for the A2687 (160W Prime Charger). It connects, lists the GATT database,
-runs the handshake one step at a time and prints every frame it sends and receives
-(raw hex, decrypted payload, decoded TLVs and status), then a short summary to
+runs the handshake one step at a time, and prints every frame it sends and receives
+(raw hex, decrypted payload, decoded TLVs, and status), then a short summary to
 paste back.
 
 It is built on the `prime-proto` crate in this repository (`crates/prime-proto`);
@@ -24,7 +24,7 @@ before it reaches Bluetooth:
 
 `02 0A` is deliberately absent: public tools call it a "realtime poll", but the official app sends it as "bind success" (protocol doc §14).
 
-It never sends setting writes, factory reset, OTA or screensaver commands. It does not
+It never sends setting writes, factory reset, OTA, or screensaver commands. It does not
 turn the Bluetooth adapter on or off, and it does not pair.
 
 ## Before you start
@@ -44,7 +44,7 @@ podman build -t localhost/prime-probe -f tools/prime-probe/Containerfile .
 ```
 
 The build context is the repository root. `.containerignore` keeps downloaded firmware,
-`target/` and `.git` out of the context. The builder downloads crates from
+`target/`, and `.git` out of the context. The builder downloads crates from
 crates.io, so it needs network access.
 
 ## Run
@@ -115,7 +115,7 @@ account.
 | `--timeout 6` | Seconds to wait for each reply. |
 
 Exit codes: 0 means all requested steps ran. 1 means a handshake step failed: the probe
-prints the step, the last frames and the summary. 2 means a Bluetooth or D-Bus setup
+prints the step, the last frames, and the summary. 2 means a Bluetooth or D-Bus setup
 problem: the probe prints a hint.
 
 ## Optional: capture the Bluetooth traffic
@@ -148,10 +148,10 @@ them (protocol doc §2.2). If you own one, these read-only runs give what is mis
 another model: it writes, and assumes an A2687.
 
 1. **The advert:** `scan --duration 20`. The `model:` line says what the advert
-   identifies; for most models it says "not recognised". The name, service and
-   manufacturer-data lines are what is needed to recognise the model.
+   identifies; for most models it says "not recognized". The name, service and
+   manufacturer-data lines are what is needed to recognize the model.
 2. **The first handshake steps:** `probe <MAC> --stop-after info`. This sends connect,
-   capability negotiation and basic info only, and shows whether the charger answers
+   capability negotiation, and basic info only, and shows whether the charger answers
    the A2687's encrypted handshake or needs the plaintext one (the probe falls back on its
    own with the default `--scheme auto`), and its negotiation flags.
 3. **The rest of the handshake and the status (A2345, A91B2 only):**
@@ -173,7 +173,7 @@ as protocol facts:
 
 - [LYJW131/anker-prime-ble](https://github.com/LYJW131/anker-prime-ble): A2687 handshake
   order and request bodies, the bare `FE 04` trailer, the `02 0A` poll, the account-ID
-  requirement and the port-record layout. Its `spec/protocol.json` vectors are used in
+  requirement, and the port-record layout. Its `spec/protocol.json` vectors are used in
   `prime-proto` tests. It builds on
   [Hyper-Beast/Anker_Prime_160W_WebBLE](https://github.com/Hyper-Beast/Anker_Prime_160W_WebBLE)
   (`AnkerPrimeWebBle_A2687.js`).

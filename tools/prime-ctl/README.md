@@ -5,7 +5,7 @@ you own it can:
 
 - `status`: connect, print one decoded status snapshot (firmware, screen settings, charging
   mode, the three USB-C ports and their output switches), disconnect.
-- `brightness`: set the screen brightness (0-100), then read the status back and say
+- `brightness`: set the screen brightness (0–100), then read the status back and say
   whether status TLV `A9` changed.
 - `port C1|C2|C3 on|off`, `charging-mode ai|standard`,
   `screen-timeout 30s|1min|5min|30min|12h`, `orientation up|left|down|right`,
@@ -46,11 +46,11 @@ reaches Bluetooth.
 | `screen-timeout` | the same as `status`, plus `02 03` (screen-off time) |
 | `orientation` | the same as `status`, plus `02 0B` (screen orientation) |
 | `auto-rotate` | the same as `status`, plus `02 0D` (automatic rotation) |
-| `selftest` | the same as `status`, plus `02 03`, `02 06`, `02 07`, `02 0B` and `02 0D` |
+| `selftest` | the same as `status`, plus `02 03`, `02 06`, `02 07`, `02 0B`, and `02 0D` |
 | `bind` (only with `--yes-rebind`) | the handshake, `02 00`, `02 0A` (bind success) and `00 23` (legacy bind) |
 | `guest-id` | nothing (no Bluetooth) |
 | `ota` (dry run, the default) | the same as `status` |
-| `ota --flash`, after you type the serial number | the same as `status`, plus the firmware-update requests `00 89`, `00 2E`, `00 2F`, `00 63` and `00 64` |
+| `ota --flash`, after you type the serial number | the same as `status`, plus the firmware-update requests `00 89`, `00 2E`, `00 2F`, `00 63`, and `00 64` |
 | `screensaver upload --dry-run` without an address | nothing (no Bluetooth) |
 | `screensaver upload --dry-run` with an address | the same as `status` |
 | `screensaver upload` | the same as `status`, plus `02 1F` (select picture), `02 20` (start transfer) and `02 21` (picture data) |
@@ -60,7 +60,7 @@ reaches Bluetooth.
 No subcommand can send a factory reset, language, port priority or port timers, protocol
 management or Wi-Fi commands. Only `ota --flash` can send firmware-update requests, and only
 the `screensaver` subcommands can send screensaver requests, each just its own (tests check
-that every other list, `prime-probe`'s and the app's normal ones included, refuses them; the
+that every other list, `prime-probe`'s, and the app's normal ones included, refuses them; the
 app's experimental firmware and picture uploads use lists of their own, a subset of
 `ota --flash`'s without the module image and the same as `screensaver upload`'s). The
 tool does not turn the Bluetooth adapter on or off and does not pair at the operating-system
@@ -172,13 +172,13 @@ It reads the status and prints every status TLV. Then it changes each setting to
 value, reads it back, and puts the original back:
 
 1. screen-off time;
-2. orientation (automatic rotation is switched back on afterwards if it was on);
+2. orientation (automatic rotation is switched back on afterward if it was on);
 3. automatic rotation;
 4. each port that is idle;
 5. the charging mode (restored about 3 s later);
 6. a custom profile, with mode value 2 (and 4 only if 2 does not apply). The busiest port
    gets at least 100 W, so nothing charging is slowed. The mode is restored right after
-   each attempt. Your own stored custom profile (status `AB`) is saved first; afterwards
+   each attempt. Your own stored custom profile (status `AB`) is saved first; afterward
    it is written back and the mode restored again, so `AB` ends as it was. Leave this
    step out with `--no-power-cap`.
 
@@ -197,7 +197,7 @@ from `status before:` down.
 Guest mode lets the app and this tool work without an Anker account. We generate our own
 ID, shaped like an account ID, and **bind** a charger to it. A charger answers only the ID
 it is bound to, so binding to the guest ID means **the Anker phone app is refused
-afterwards** until you reset the charger and pair it in the app again. Binding has not
+afterward** until you reset the charger and pair it in the app again. Binding has not
 been tested on hardware yet.
 
 1. Show (and on first use create) the saved guest ID:
@@ -220,7 +220,7 @@ been tested on hardware yet.
    does not stick, reset again and try `--method legacy-0023` (or `--method both`);
    `--country` sets A2 of `02 0A` and `--a3` sets A3 of `00 23` (both default to `US`).
 
-4. Afterwards use `--guest` instead of `--user-id`:
+4. Afterward use `--guest` instead of `--user-id`:
 
    ```sh
    prime-ctl status AA:BB:CC:DD:EE:FF --guest
@@ -241,7 +241,7 @@ afford to lose. During a flash:
 
 - unplug every device from the charger, but keep the charger itself plugged into the wall;
 - keep the Anker app closed and the computer close to the charger;
-- don't close the program, suspend the computer or pull the plug until it says it is done.
+- don't close the program, suspend the computer, or pull the plug until it says it is done.
 
 **Locks.** It refuses unless every one of these holds:
 
@@ -304,20 +304,20 @@ Bluetooth address and `YOUR_ACCOUNT_ID` with your account ID.
      localhost/prime-ctl ota AA:BB:CC:DD:EE:FF --firmware /firmware --user-id YOUR_ACCOUNT_ID --flash
    ```
 
-   It runs the checks again, prints the warning and asks for the serial number. Then it
-   opens a new session, sends the condition check, the image(s) with progress every 5 %,
+   It runs the checks again, prints the warning, and asks for the serial number. Then it
+   opens a new session, sends the condition check, the image(s) with progress every 5%,
    waits for the charger's result and reboot, reconnects, and reads the firmware version.
    Only a changed version counts as success (`RESULT: the charger reports a new version`).
 
 Add `--verbose` to either step to print every frame; please include that output, and the
 dry run's, if anything fails or a check says something unexpected.
 
-Exit codes: 0 = done (dry run: every check passed); 1 = refused, failed or cancelled;
+Exit codes: 0 = done (dry run: every check passed); 1 = refused, failed, or canceled;
 2 = file or Bluetooth setup problem.
 
 ## Screensaver (experimental, untested on hardware)
 
-`screensaver upload` turns a picture (PNG, JPEG, GIF, BMP or WebP) into what the A2687
+`screensaver upload` turns a picture (PNG, JPEG, GIF, BMP, or WebP) into what the A2687
 shows: it applies the EXIF orientation, makes the picture square, scales it to 240x240 and
 encodes it as a baseline JPEG. Then it sends that JPEG in 156-byte chunks, following
 protocol doc §17. The transfer comes from public implementations, one of them tested on
@@ -326,7 +326,7 @@ an A2687 with module firmware v0.0.5.2. **It has not been run against this charg
 - `--fit crop` (the default) keeps the middle square, as the official app does.
   `--fit letterbox` keeps the whole picture and fills the rest with black.
 - The charger keeps four pictures. A new one replaces the oldest and nothing else is
-  touched. A picture is known by its id (1-65535, by default derived from the CRC) and
+  touched. A picture is known by its id (1–65535, by default derived from the CRC) and
   the CRC-32 of the JPEG. `upload` prints both.
 - Status TLV `E1` names the picture on screen. It is read before and after, and only a
   changed `E1` showing the new id counts as success.
@@ -353,11 +353,11 @@ From the repository root, with the image built. Put the picture in the current d
    ```
 
    Open `out/preview.png`. It is the JPEG that would be sent, decoded again. Check that
-   it is upright and the colours are right. Try `--fit letterbox` if the crop cuts off too
+   it is upright and the colors are right. Try `--fit letterbox` if the crop cuts off too
    much.
 
 2. Read-only check on the charger (handshake and one status read). It prints the picture
-   on screen (`E1`), the module firmware and the link's MTU:
+   on screen (`E1`), the module firmware, and the link's MTU:
 
    ```sh
    podman run --rm -it --userns=keep-id --security-opt label=disable \
@@ -396,7 +396,7 @@ need `--yes`, print the status TLVs that changed, and say so if nothing changed.
 only after an upload has worked.
 
 Exit codes: 0 = done (the new picture is in `E1`; dry run: it converts); 1 = refused,
-failed or not confirmed; 2 = file or Bluetooth setup problem.
+failed, or not confirmed; 2 = file or Bluetooth setup problem.
 
 ## What to paste back
 

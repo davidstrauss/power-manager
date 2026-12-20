@@ -2,8 +2,8 @@
 
 A GNOME app (Rust, GTK4, libadwaita), shipped as a Flatpak, for monitoring and configuring Anker Prime chargers over Bluetooth, without the Anker phone app. It currently supports the **A2687 (160W Prime Charger)**:
 
-- live per-port voltage, current and power;
-- brightness, port on/off, charging mode, screen-off time, orientation and automatic rotation;
+- live per-port voltage, current, and power;
+- brightness, port on/off, charging mode, screen-off time, orientation, and automatic rotation;
 - automatic detection of which port powers this computer;
 - experimental, not yet tested on a charger: firmware updates and a custom screen picture, either a picture file or a lost-and-found contact card with a QR code.
 
@@ -21,13 +21,13 @@ This is an unofficial project, not affiliated with Anker. What's done and what's
 | A91B2, Anker Prime Charging Station (240W) | Detected only, as the A2345 |
 | A120J, A25X7, A1903, A110A/B/G, A1341, A2692/3/7 | Detected only, as the A2345 |
 
-The app never sends anything to a model that has not been tested. Other Anker devices seen nearby show as "model not recognised". If you own one of the other models, the read-only [`prime-probe`](tools/prime-probe/README.md#testing-a-model-other-than-the-a2687) can collect what's needed to support it.
+The app never sends anything to a model that has not been tested. Other Anker devices seen nearby show as "model not recognized". If you own one of the other models, the read-only [`prime-probe`](tools/prime-probe/README.md#testing-a-model-other-than-the-a2687) can collect what's needed to support it.
 
 ## Screenshots
 
 | Charger page | Charger page, dark style |
 |:---:|:---:|
-| ![Power Manager's charger page in the light style: the laptop on port C1, marked as this computer with a 96% match from a load test two minutes ago, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average and peak watts per port](docs/screenshots/charger-light.png) | ![The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph](docs/screenshots/charger-dark.png) |
+| ![Power Manager's charger page in the light style: the laptop on port C1, marked as this computer with a 96% match from a load test two minutes ago, drawing about 62 W at 20 V; a phone on C2 at about 16 W; C3 idle; and below them a graph of each port's power over the last 10 minutes with the current, average, and peak watts per port](docs/screenshots/charger-light.png) | ![The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph](docs/screenshots/charger-dark.png) |
 
 | Travel mode | Airplane networks |
 |:---:|:---:|
@@ -43,7 +43,7 @@ The app never sends anything to a model that has not been tested. Other Anker de
 
 | Firmware update in progress | Firmware update confirmation |
 |:---:|:---:|
-| ![The Firmware group during an experimental update: installed version v1.6.1.0, version v1.7.0.0 available (1.2 MB, downloaded and verified), release notes, and a progress row reading Sending the update, 40%, less than a minute left, with a Cancel button and a progress bar; the group's description explains that Cancel stops sending at once and the charger should keep its current firmware](docs/screenshots/firmware-update.png) | ![The confirmation dialog for an experimental firmware update, titled Install Firmware v1.7.0.0: a warning that installing firmware from the app has never been tested on a real charger and could stop it working for good, to keep the charger plugged in and the app open, and to type the charger's serial number to confirm; below, an empty serial number field, a Cancel button and an Install button that is still inactive](docs/screenshots/firmware-install.png) |
+| ![The Firmware group during an experimental update: installed version v1.6.1.0, version v1.7.0.0 available (1.2 MB, downloaded and verified), release notes, and a progress row reading Sending the update, 40%, less than a minute left, with a Cancel button and a progress bar; the group's description explains that Cancel stops sending at once and the charger should keep its current firmware](docs/screenshots/firmware-update.png) | ![The confirmation dialog for an experimental firmware update, titled Install Firmware v1.7.0.0: a warning that installing firmware from the app has never been tested on a real charger and could stop it working for good, to keep the charger plugged in and the app open, and to type the charger's serial number to confirm; below, an empty serial number field, a Cancel button, and an Install button that is still inactive](docs/screenshots/firmware-install.png) |
 
 The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
 
@@ -96,7 +96,7 @@ podman run --rm -it --userns=keep-id --security-opt label=disable \
 
 ## Development
 
-The repository has a devcontainer ([.devcontainer/](.devcontainer/)) with Fedora 45, Rust, GTK4/libadwaita and [Task](https://taskfile.dev). Inside it:
+The repository has a devcontainer ([.devcontainer/](.devcontainer/)) with Fedora 45, Rust, GTK4/libadwaita, and [Task](https://taskfile.dev). Inside it:
 
 | Task | What it does |
 |---|---|
@@ -108,7 +108,7 @@ The repository has a devcontainer ([.devcontainer/](.devcontainer/)) with Fedora
 
 Crates in the workspace:
 
-- `prime-proto`: frames, encryption and commands;
+- `prime-proto`: frames, encryption, and commands;
 - `prime-ble`: the shared Bluetooth session;
 - `anker-cloud`: Anker account and firmware API;
 - `power-manager`: the app;
