@@ -2,6 +2,7 @@
 
 mod history_chart;
 mod port_group;
+mod screenshot;
 mod sign_in;
 mod window;
 

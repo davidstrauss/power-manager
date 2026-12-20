@@ -142,6 +142,8 @@ mod imp {
         #[template_child]
         pub auto_rotate_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub travel_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
         pub travel_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub travel_laptop_row: TemplateChild<adw::SpinRow>,
@@ -358,6 +360,58 @@ impl Window {
         self.send(Cmd::Restore);
         self.update_actions();
         self.update_charger_page();
+        if let Some(plan) = super::screenshot::plan() {
+            super::screenshot::run(self, plan);
+        }
+    }
+
+    /// For screenshots: open the first charger in the list. False while
+    /// there is none to open yet.
+    pub(super) fn open_demo_charger(&self) -> bool {
+        let imp = self.imp();
+        if imp.current.borrow().is_some() {
+            return true;
+        }
+        let entry = {
+            let nearby = imp.nearby.borrow();
+            merge_entries(
+                &imp.devices.borrow(),
+                &imp.state.borrow().paired,
+                nearby.as_deref(),
+            )
+            .into_iter()
+            .find(ChargerEntry::can_open)
+        };
+        match entry {
+            Some(e) => {
+                self.open_charger(e);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// For screenshots: bring the history summary, refreshed only every few
+    /// seconds, up to the latest reading so it matches the ports.
+    pub(super) fn prepare_screenshot(&self) {
+        self.update_history_summary(true);
+    }
+
+    /// For screenshots: draw the window as laid out now (its last drawn
+    /// frame may be older, or at another size).
+    pub(super) fn draw_now(&self, snapshot: &gtk::Snapshot) {
+        self.imp().parent_snapshot(snapshot);
+    }
+
+    /// For screenshots: the part of the charger page named `name`.
+    pub(super) fn screenshot_anchor(&self, name: &str) -> Option<gtk::Widget> {
+        let imp = self.imp();
+        Some(match name {
+            "ports" => imp.port1.get().upcast(),
+            "travel" => imp.travel_group.get().upcast(),
+            "history" => imp.history_group.get().upcast(),
+            _ => return None,
+        })
     }
 
     fn setup_history(&self) {
@@ -1326,7 +1380,7 @@ impl Window {
 
     // -- dialogs -------------------------------------------------------------
 
-    fn show_sign_in(&self) {
+    pub(super) fn show_sign_in(&self) {
         let w = self.downgrade();
         let d = SignInDialog::new(move |email, password, region| {
             if let Some(w) = w.upgrade() {

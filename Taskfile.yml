@@ -21,6 +21,16 @@ tasks:
     cmds:
       - cargo run -p power-manager
 
+  app:demo:
+    desc: Run the Power Manager GTK app in demo mode (a fake charger; no Bluetooth, keyring or network)
+    cmds:
+      - cargo run -p power-manager -- --demo
+
+  app:screenshots:
+    desc: Regenerate docs/screenshots/ from demo mode on a headless Broadway display
+    cmds:
+      - tools/screenshots.sh
+
   flatpak:sources:
     desc: Regenerate flatpak/cargo-sources.json from Cargo.lock (offline Flatpak build)
     vars:
