@@ -590,7 +590,7 @@ mod tests {
             name: Some("Alex Example".into()),
             // Emptied by the user: stays empty, not suggested again.
             email: Some(String::new()),
-            phone: "+1 555 0100".into(),
+            phone: "+1 415-555-0132".into(),
             show_name: true,
             show_email: false,
             show_phone: false,

@@ -478,9 +478,9 @@ mod tests {
     #[test]
     fn builds_a_minimal_vcard() {
         assert_eq!(
-            vcard("Alex Example", "alex@example.com", "+1 555 0100").unwrap(),
+            vcard("Alex Example", "alex@example.com", "+1 415-555-0132").unwrap(),
             "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alex;;;\r\nFN:Alex Example\r\n\
-             EMAIL:alex@example.com\r\nTEL:+1 555 0100\r\nEND:VCARD\r\n"
+             EMAIL:alex@example.com\r\nTEL:+1 415-555-0132\r\nEND:VCARD\r\n"
         );
         // Empty fields are left out; FN is never empty.
         assert_eq!(
@@ -509,7 +509,7 @@ mod tests {
         let mut c = ContactCard {
             name: Some("Alex Example".into()),
             email: Some("alex@example.com".into()),
-            phone: "+1 555 0100".into(),
+            phone: "+1 415-555-0132".into(),
             ..ContactCard::default()
         };
         assert_eq!(c.lines().len(), 4);
@@ -520,7 +520,7 @@ mod tests {
             c.lines(),
             [
                 (LineKind::Name, "Alex Example".into()),
-                (LineKind::Detail, "+1 555 0100".into())
+                (LineKind::Detail, "+1 415-555-0132".into())
             ]
         );
         // The QR code keeps every field, shown or not.

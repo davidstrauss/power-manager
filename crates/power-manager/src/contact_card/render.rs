@@ -178,7 +178,7 @@ mod tests {
             selected: true,
             name: Some("Alex Example".into()),
             email: Some("alex@example.com".into()),
-            phone: "+1 555 0100".into(),
+            phone: "+1 415-555-0132".into(),
             ..ContactCard::default()
         }
     }
