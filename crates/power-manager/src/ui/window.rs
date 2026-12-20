@@ -139,7 +139,7 @@ mod imp {
         #[template_child]
         pub refresh_button: TemplateChild<gtk::Button>,
         #[template_child]
-        pub refresh_spinner: TemplateChild<adw::Spinner>,
+        pub refresh_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub account_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
@@ -980,10 +980,7 @@ impl Window {
                 }
                 self.rebuild_list();
             }
-            Event::RefreshFinished => {
-                imp.refresh_spinner.set_visible(false);
-                imp.refresh_button.set_visible(true);
-            }
+            Event::RefreshFinished => self.show_refreshing(false),
             Event::State(s) => self.set_state(s),
             Event::Toast(s) => self.toast(&s),
             Event::Wifi { connected, kind } => self.show_wifi(connected, kind),
@@ -1110,12 +1107,26 @@ impl Window {
             imp.refresh_on_show.set(true);
             return;
         }
-        if imp.refresh_spinner.is_visible() {
+        if imp.refresh_stack.visible_child_name().as_deref() == Some("busy") {
             return;
         }
-        imp.refresh_button.set_visible(false);
-        imp.refresh_spinner.set_visible(true);
+        self.show_refreshing(true);
         self.send(Cmd::Refresh);
+    }
+
+    /// Swap the Refresh button's icon for a spinner while a refresh runs.
+    /// The button stays put, so the header bar doesn't shift.
+    fn show_refreshing(&self, busy: bool) {
+        let imp = self.imp();
+        let (page, text) = if busy {
+            ("busy", "Looking for chargers")
+        } else {
+            ("idle", "Refresh")
+        };
+        imp.refresh_stack.set_visible_child_name(page);
+        imp.refresh_button.set_tooltip_text(Some(text));
+        imp.refresh_button
+            .update_property(&[gtk::accessible::Property::Label(text)]);
     }
 
     // -- charger list ------------------------------------------------------
