@@ -1,0 +1,59 @@
+{
+    "id": "net.davidstrauss.PowerManager",
+    "runtime": "org.gnome.Platform",
+    "runtime-version": "51",
+    "sdk": "org.gnome.Sdk",
+    "sdk-extensions": [
+        "org.freedesktop.Sdk.Extension.rust-stable"
+    ],
+    "command": "power-manager",
+    "finish-args": [
+        "--share=network",
+        "--share=ipc",
+        "--socket=wayland",
+        "--socket=fallback-x11",
+        "--device=dri",
+        "--system-talk-name=org.bluez"
+    ],
+    "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "env": {
+            "CARGO_HOME": "/run/build/power-manager/cargo",
+            "CARGO_NET_OFFLINE": "true"
+        }
+    },
+    "cleanup": [
+        "/include",
+        "/lib/pkgconfig"
+    ],
+    "modules": [
+        {
+            "name": "power-manager",
+            "buildsystem": "simple",
+            "build-commands": [
+                "cargo --offline build --release --locked -p power-manager",
+                "install -Dm755 target/release/power-manager -t /app/bin/",
+                "install -Dm644 flatpak/net.davidstrauss.PowerManager.desktop -t /app/share/applications/",
+                "install -Dm644 flatpak/net.davidstrauss.PowerManager.metainfo.xml -t /app/share/metainfo/",
+                "install -Dm644 flatpak/net.davidstrauss.PowerManager.svg -t /app/share/icons/hicolor/scalable/apps/"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": "..",
+                    "skip": [
+                        ".git",
+                        "target",
+                        "re",
+                        "firmware",
+                        "captures",
+                        "build-dir",
+                        ".flatpak-builder",
+                        ".task"
+                    ]
+                },
+                "cargo-sources.json"
+            ]
+        }
+    ]
+}

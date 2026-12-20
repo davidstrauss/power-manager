@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Power Manager
+Comment=See what your Anker Prime chargers deliver and set their screen brightness
+Exec=power-manager
+Icon=net.davidstrauss.PowerManager
+Terminal=false
+Categories=GTK;GNOME;Utility;
+Keywords=Anker;charger;USB-C;power;Bluetooth;
+StartupNotify=true
+DBusActivatable=false

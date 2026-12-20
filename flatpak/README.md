@@ -1,0 +1,53 @@
+# Power Manager as a Flatpak
+
+Power Manager (`net.davidstrauss.PowerManager`) is built and run as a Flatpak.
+On Fedora Silverblue nothing has to be installed on the host: the build tool is
+itself a Flatpak.
+
+## Build and install
+
+From the root of this repository:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.flatpak.Builder
+flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub --force-clean build-dir flatpak/net.davidstrauss.PowerManager.json
+```
+
+The first build downloads the GNOME 51 SDK and the Rust SDK extension
+(`org.freedesktop.Sdk.Extension.rust-stable`), then every crate listed in
+`flatpak/cargo-sources.json`. Cargo builds offline from those. `build-dir/` and
+`.flatpak-builder/` are build caches; delete them when you like.
+
+## Run
+
+```sh
+flatpak run net.davidstrauss.PowerManager
+```
+
+Or start "Power Manager" from the app grid.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| `--system-talk-name=org.bluez` | Talk to the chargers over Bluetooth (BlueZ on the system bus) |
+| `--share=network` | Sign in to Anker and list the account's chargers |
+| `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri` | Show the window |
+
+The Anker session token and the guest ID go into the keyring through the
+Secret portal. The password is never stored. Which port powers this computer
+is worked out from `/sys/class/power_supply`, which the sandbox can already read.
+
+## After changing dependencies
+
+When `Cargo.lock` changes, regenerate the offline source list in the dev
+container and commit it:
+
+```sh
+task flatpak:sources
+```
+
+That task downloads a pinned `flatpak-cargo-generator.py` from
+flatpak-builder-tools, checks its SHA-256, and runs it in a throwaway Python
+venv.

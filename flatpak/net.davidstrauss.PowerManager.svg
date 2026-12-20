@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5e5c64"/>
+      <stop offset="1" stop-color="#3d3846"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2ec27e"/>
+      <stop offset="1" stop-color="#26a269"/>
+    </linearGradient>
+  </defs>
+  <!-- shadow / base -->
+  <rect x="20" y="16" width="88" height="104" rx="18" fill="#241f31"/>
+  <!-- charger body -->
+  <rect x="20" y="12" width="88" height="104" rx="18" fill="url(#body)"/>
+  <!-- screen -->
+  <rect x="30" y="22" width="68" height="52" rx="8" fill="url(#screen)"/>
+  <!-- bolt -->
+  <path d="M68 28 L50 52 H62 L57 68 L78 42 H65 Z" fill="#ffffff"/>
+  <!-- three USB-C ports -->
+  <rect x="34" y="84" width="60" height="9" rx="4.5" fill="#1e1b24"/>
+  <rect x="34" y="98" width="27" height="9" rx="4.5" fill="#1e1b24"/>
+  <rect x="67" y="98" width="27" height="9" rx="4.5" fill="#1e1b24"/>
+  <rect x="38" y="87" width="52" height="3" rx="1.5" fill="#77767b"/>
+  <rect x="38" y="101" width="19" height="3" rx="1.5" fill="#77767b"/>
+  <rect x="71" y="101" width="19" height="3" rx="1.5" fill="#77767b"/>
+</svg>

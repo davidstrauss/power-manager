@@ -3,6 +3,11 @@
 # Rust build output
 /target/
 
+# flatpak-builder output and cache
+/build-dir/
+/.flatpak-builder/
+/repo/
+
 # Firmware images downloaded by anker-fw (Anker's binaries; never commit)
 /firmware/
 

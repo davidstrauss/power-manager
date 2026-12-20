@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.davidstrauss.PowerManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Power Manager</name>
+  <summary>Watch and adjust Anker Prime chargers</summary>
+  <description>
+    <p>
+      Power Manager connects to Anker Prime chargers over Bluetooth and shows what
+      each USB-C port is delivering: whether it is active, its voltage, current and
+      power, and the charger's total output. It can also set the charger's screen
+      brightness, and can mark the port that powers this computer.
+    </p>
+    <p>
+      Sign in with your Anker account to list the chargers in it, or use the app
+      without an account and pair chargers nearby with this computer instead.
+    </p>
+    <p>
+      Supported so far: the Anker Prime Charger 160W (A2687). Power Manager is not
+      affiliated with Anker.
+    </p>
+  </description>
+  <launchable type="desktop-id">net.davidstrauss.PowerManager.desktop</launchable>
+  <developer id="net.davidstrauss">
+    <name>David Strauss</name>
+  </developer>
+  <url type="homepage">https://github.com/davidstrauss</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>Anker</keyword>
+    <keyword>charger</keyword>
+    <keyword>USB-C</keyword>
+    <keyword>Bluetooth</keyword>
+  </keywords>
+  <branding>
+    <color type="primary" scheme_preference="light">#b8e3c4</color>
+    <color type="primary" scheme_preference="dark">#1d4a2c</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-12-20">
+      <description>
+        <p>First version: live port status, total power and firmware version for the
+        A2687, screen brightness, Anker sign-in and pairing without an account.</p>
+      </description>
+    </release>
+  </releases>
+</component>

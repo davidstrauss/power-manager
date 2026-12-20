@@ -6,6 +6,38 @@ tasks:
     cmds:
       - cargo build -p prime-probe
 
+  ctl:build:
+    desc: Build prime-ctl (status, brightness and experimental bind for the A2687)
+    cmds:
+      - cargo build -p prime-ctl
+
+  app:build:
+    desc: Build the Power Manager GTK app
+    cmds:
+      - cargo build -p power-manager
+
+  app:run:
+    desc: Run the Power Manager GTK app from the checkout
+    cmds:
+      - cargo run -p power-manager
+
+  flatpak:sources:
+    desc: Regenerate flatpak/cargo-sources.json from Cargo.lock (offline Flatpak build)
+    vars:
+      FBT_REV: 9d86d336a39b9af38b86f114b6ce5820fe260f91
+      FBT_SHA256: 0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380
+      TOOL_DIR: .task/flatpak-builder-tools
+      VENV: /tmp/flatpak-cargo-generator-venv
+    cmds:
+      - mkdir -p {{.TOOL_DIR}}
+      - curl -fsSL -o {{.TOOL_DIR}}/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/{{.FBT_REV}}/cargo/flatpak-cargo-generator.py
+      - echo "{{.FBT_SHA256}}  {{.TOOL_DIR}}/flatpak-cargo-generator.py" | sha256sum -c -
+      - test -x {{.VENV}}/bin/python || python3 -m venv {{.VENV}}
+      - '{{.VENV}}/bin/pip install -q aiohttp tomlkit'
+      # Run from an empty directory with -I so nothing nearby is imported.
+      - mkdir -p /tmp/flatpak-cargo-generator-run
+      - cd /tmp/flatpak-cargo-generator-run && {{.VENV}}/bin/python -I "{{.ROOT_DIR}}/{{.TOOL_DIR}}/flatpak-cargo-generator.py" "{{.ROOT_DIR}}/Cargo.lock" -o "{{.ROOT_DIR}}/flatpak/cargo-sources.json"
+
   test:
     desc: Run all workspace tests
     cmds:
@@ -14,7 +46,7 @@ tasks:
   lint:
     desc: Clippy (warnings are errors) and rustfmt check for the workspace
     cmds:
-      - cargo clippy --workspace -- -D warnings
+      - cargo clippy --workspace --all-targets -- -D warnings
       - cargo fmt --check
 
   fw:build:
