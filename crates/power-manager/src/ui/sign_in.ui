@@ -40,9 +40,8 @@
                 </child>
                 <child>
                   <object class="AdwComboRow" id="region_row">
-                    <property name="title">_Region</property>
+                    <property name="title">Account _Region</property>
                     <property name="use-underline">True</property>
-                    <property name="subtitle">Where the account was created</property>
                     <property name="model">
                       <object class="GtkStringList">
                         <items>
