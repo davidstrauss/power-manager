@@ -507,10 +507,30 @@ async fn cmd_power_cap(t: Target, c: CustomPower, restore_after: u64) -> Result<
             match original {
                 Some(m) => {
                     println!(
-                        "restoring charging mode {} in {restore_after} s ...",
+                        "holding for {restore_after} s, then restoring charging mode {}; per-port watts each second:",
                         m.key()
                     );
-                    tokio::time::sleep(Duration::from_secs(restore_after)).await;
+                    println!("    t      C1 W     C2 W     C3 W");
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < Duration::from_secs(restore_after) {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        match read_status(&mut s).await {
+                            Ok(st) => {
+                                let w = |i: usize| match st.ports[i] {
+                                    Some(p) if p.active() => format!("{:8.2}", p.watts()),
+                                    _ => "    idle".to_string(),
+                                };
+                                println!(
+                                    "  {:3} s  {} {} {}",
+                                    start.elapsed().as_secs(),
+                                    w(0),
+                                    w(1),
+                                    w(2)
+                                );
+                            }
+                            Err(Fail(e, _)) => println!("  status read failed: {e}"),
+                        }
+                    }
                     write_flow(&mut s, Write::ChargingMode(m)).await?;
                 }
                 None => println!("the previous charging mode is unknown; not restoring it."),
