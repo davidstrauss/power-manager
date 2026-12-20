@@ -80,4 +80,4 @@ Never commit downloaded firmware or phone bug reports. `.gitignore` already excl
 
 ## Credits
 
-The protocol work builds on public reverse-engineering by others. [§1 of the protocol doc](docs/protocol/anker-prime.md) lists the projects. No code was copied from them.
+The protocol work builds on public work by others. [§1 of the protocol doc](docs/protocol/anker-prime.md) lists the projects. No code was copied from them.
