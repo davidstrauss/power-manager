@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.14"/>
+  <requires lib="libadwaita" version="1.6"/>
+  <template class="PmPortGroup" parent="AdwPreferencesGroup">
+    <property name="title">Port</property>
+    <child>
+      <object class="AdwActionRow" id="state_row">
+        <property name="title">State</property>
+        <property name="subtitle">—</property>
+        <style>
+          <class name="property"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="AdwActionRow" id="voltage_row">
+        <property name="title">Voltage</property>
+        <property name="subtitle">—</property>
+        <style>
+          <class name="property"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="AdwActionRow" id="current_row">
+        <property name="title">Current</property>
+        <property name="subtitle">—</property>
+        <style>
+          <class name="property"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="AdwActionRow" id="power_row">
+        <property name="title">Power</property>
+        <property name="subtitle">—</property>
+        <style>
+          <class name="property"/>
+        </style>
+      </object>
+    </child>
+  </template>
+</interface>

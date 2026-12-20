@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.14"/>
+  <requires lib="libadwaita" version="1.6"/>
+  <template class="PmSignInDialog" parent="AdwDialog">
+    <property name="title">Sign In With Anker</property>
+    <property name="content-width">420</property>
+    <property name="default-widget">sign_in_button</property>
+    <property name="focus-widget">email_row</property>
+    <property name="child">
+      <object class="AdwToolbarView">
+        <child type="top">
+          <object class="AdwHeaderBar"/>
+        </child>
+        <property name="content">
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
+            <property name="spacing">18</property>
+            <property name="margin-top">12</property>
+            <property name="margin-bottom">24</property>
+            <property name="margin-start">12</property>
+            <property name="margin-end">12</property>
+            <child>
+              <object class="AdwPreferencesGroup">
+                <property name="description">Use the account of the Anker app the charger was added in. Your password goes only to Anker and is not stored.</property>
+                <child>
+                  <object class="AdwEntryRow" id="email_row">
+                    <property name="title">_Email</property>
+                    <property name="use-underline">True</property>
+                    <property name="input-purpose">email</property>
+                    <property name="activates-default">True</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwPasswordEntryRow" id="password_row">
+                    <property name="title">_Password</property>
+                    <property name="use-underline">True</property>
+                    <property name="activates-default">True</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwComboRow" id="region_row">
+                    <property name="title">_Region</property>
+                    <property name="use-underline">True</property>
+                    <property name="subtitle">Where the account was created</property>
+                    <property name="model">
+                      <object class="GtkStringList">
+                        <items>
+                          <item>Americas and Asia-Pacific</item>
+                          <item>Europe</item>
+                        </items>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="error_label">
+                <property name="visible">False</property>
+                <property name="wrap">True</property>
+                <property name="xalign">0</property>
+                <property name="selectable">True</property>
+                <accessibility>
+                  <property name="label">Sign-in error</property>
+                </accessibility>
+                <style>
+                  <class name="error"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox">
+                <property name="spacing">12</property>
+                <property name="halign">center</property>
+                <child>
+                  <object class="GtkButton" id="sign_in_button">
+                    <property name="label">_Sign In</property>
+                    <property name="use-underline">True</property>
+                    <property name="sensitive">False</property>
+                    <style>
+                      <class name="pill"/>
+                      <class name="suggested-action"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwSpinner" id="spinner">
+                    <property name="visible">False</property>
+                    <accessibility>
+                      <property name="label">Signing in</property>
+                    </accessibility>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

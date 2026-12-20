@@ -1,0 +1,345 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.14"/>
+  <requires lib="libadwaita" version="1.6"/>
+  <menu id="primary_menu">
+    <section>
+      <item>
+        <attribute name="label">_Sign In With Anker…</attribute>
+        <attribute name="action">win.sign-in</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label">Use _Without an Account</attribute>
+        <attribute name="action">win.use-guest</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label">Sign _Out</attribute>
+        <attribute name="action">win.sign-out</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label">_Keyboard Shortcuts</attribute>
+        <attribute name="action">win.show-help-overlay</attribute>
+        <attribute name="hidden-when">action-missing</attribute>
+      </item>
+      <item>
+        <attribute name="label">_About Power Manager</attribute>
+        <attribute name="action">app.about</attribute>
+      </item>
+    </section>
+  </menu>
+  <template class="PmWindow" parent="AdwApplicationWindow">
+    <property name="title">Power Manager</property>
+    <property name="default-width">480</property>
+    <property name="default-height">760</property>
+    <property name="width-request">360</property>
+    <property name="height-request">294</property>
+    <property name="content">
+      <object class="AdwToastOverlay" id="toasts">
+        <property name="child">
+          <object class="AdwNavigationView" id="nav">
+
+            <!-- First run: choose how to use the app -->
+            <child>
+              <object class="AdwNavigationPage" id="welcome_page">
+                <property name="tag">welcome</property>
+                <property name="title">Power Manager</property>
+                <property name="child">
+                  <object class="AdwToolbarView">
+                    <child type="top">
+                      <object class="AdwHeaderBar">
+                        <property name="show-title">False</property>
+                        <child type="end">
+                          <object class="GtkMenuButton">
+                            <property name="icon-name">open-menu-symbolic</property>
+                            <property name="menu-model">primary_menu</property>
+                            <property name="primary">True</property>
+                            <property name="tooltip-text">Main Menu</property>
+                            <accessibility>
+                              <property name="label">Main Menu</property>
+                            </accessibility>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <property name="content">
+                      <object class="AdwStatusPage" id="welcome_status">
+                        <property name="title">Welcome to Power Manager</property>
+                        <property name="description">See what your Anker Prime chargers are delivering, port by port, and set their screen brightness.</property>
+                        <property name="child">
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">12</property>
+                            <property name="halign">center</property>
+                            <child>
+                              <object class="GtkButton" id="welcome_sign_in">
+                                <property name="label">_Sign In With Anker</property>
+                                <property name="use-underline">True</property>
+                                <property name="action-name">win.sign-in</property>
+                                <style>
+                                  <class name="pill"/>
+                                  <class name="suggested-action"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="welcome_guest">
+                                <property name="label">Use _Without an Account</property>
+                                <property name="use-underline">True</property>
+                                <property name="action-name">win.use-guest</property>
+                                <style>
+                                  <class name="pill"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label">Signing in shows the chargers in your Anker account. Without an account, chargers nearby are paired with this computer instead; features that need Anker's servers, such as firmware updates, need signing in.</property>
+                                <property name="wrap">True</property>
+                                <property name="justify">center</property>
+                                <property name="max-width-chars">50</property>
+                                <property name="margin-top">12</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+            <!-- The charger list -->
+            <child>
+              <object class="AdwNavigationPage" id="chargers_page">
+                <property name="tag">chargers</property>
+                <property name="title">Chargers</property>
+                <property name="child">
+                  <object class="AdwToolbarView">
+                    <child type="top">
+                      <object class="AdwHeaderBar">
+                        <child type="start">
+                          <object class="GtkButton" id="refresh_button">
+                            <property name="icon-name">view-refresh-symbolic</property>
+                            <property name="action-name">win.refresh</property>
+                            <property name="tooltip-text">Refresh</property>
+                            <accessibility>
+                              <property name="label">Refresh</property>
+                            </accessibility>
+                          </object>
+                        </child>
+                        <child type="start">
+                          <object class="AdwSpinner" id="refresh_spinner">
+                            <property name="visible">False</property>
+                            <property name="tooltip-text">Looking for chargers</property>
+                            <accessibility>
+                              <property name="label">Looking for chargers</property>
+                            </accessibility>
+                          </object>
+                        </child>
+                        <child type="end">
+                          <object class="GtkMenuButton">
+                            <property name="icon-name">open-menu-symbolic</property>
+                            <property name="menu-model">primary_menu</property>
+                            <property name="primary">True</property>
+                            <property name="tooltip-text">Main Menu</property>
+                            <accessibility>
+                              <property name="label">Main Menu</property>
+                            </accessibility>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <property name="content">
+                      <object class="AdwPreferencesPage">
+                        <child>
+                          <object class="AdwPreferencesGroup" id="account_group">
+                            <property name="title">Anker Account</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="AdwPreferencesGroup" id="guest_group">
+                            <property name="title">Chargers Without an Account</property>
+                            <property name="description">Paired with this computer, or found nearby over Bluetooth</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="AdwPreferencesGroup">
+                            <property name="title">Preferences</property>
+                            <child>
+                              <object class="AdwSwitchRow" id="detect_row">
+                                <property name="title">_Detect This Computer's Port</property>
+                                <property name="use-underline">True</property>
+                                <property name="subtitle">Marks the port powering this computer. May briefly load the processor to find it.</property>
+                                <property name="active">True</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+            <!-- One charger -->
+            <child>
+              <object class="AdwNavigationPage" id="charger_page">
+                <property name="tag">charger</property>
+                <property name="title">Charger</property>
+                <property name="child">
+                  <object class="AdwToolbarView">
+                    <child type="top">
+                      <object class="AdwHeaderBar">
+                        <property name="title-widget">
+                          <object class="AdwWindowTitle" id="charger_title">
+                            <property name="title">Charger</property>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                    <property name="content">
+                      <object class="GtkStack" id="charger_stack">
+                        <property name="transition-type">crossfade</property>
+                        <child>
+                          <object class="GtkStackPage">
+                            <property name="name">state</property>
+                            <property name="child">
+                              <object class="AdwStatusPage" id="state_page">
+                                <property name="child">
+                                  <object class="GtkBox">
+                                    <property name="orientation">vertical</property>
+                                    <property name="spacing">12</property>
+                                    <property name="halign">center</property>
+                                    <child>
+                                      <object class="AdwSpinner" id="state_spinner">
+                                        <property name="width-request">32</property>
+                                        <property name="height-request">32</property>
+                                        <accessibility>
+                                          <property name="label">Working</property>
+                                        </accessibility>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton" id="reconnect_button">
+                                        <property name="label">_Connect</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="action-name">win.reconnect</property>
+                                        <style>
+                                          <class name="pill"/>
+                                          <class name="suggested-action"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton" id="pair_button">
+                                        <property name="label">_Pair This Charger…</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="action-name">win.pair</property>
+                                        <style>
+                                          <class name="pill"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </property>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkStackPage">
+                            <property name="name">live</property>
+                            <property name="child">
+                              <object class="AdwPreferencesPage" id="live_page">
+                                <child>
+                                  <object class="AdwPreferencesGroup">
+                                    <property name="title">Charger</property>
+                                    <child>
+                                      <object class="AdwActionRow" id="total_row">
+                                        <property name="title">Total Power</property>
+                                        <property name="subtitle">—</property>
+                                        <property name="subtitle-selectable">True</property>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="firmware_row">
+                                        <property name="title">Firmware</property>
+                                        <property name="subtitle">—</property>
+                                        <property name="subtitle-selectable">True</property>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="serial_row">
+                                        <property name="title">Serial Number</property>
+                                        <property name="subtitle">—</property>
+                                        <property name="subtitle-selectable">True</property>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="AdwPreferencesGroup">
+                                    <property name="title">Screen</property>
+                                    <child>
+                                      <object class="AdwSpinRow" id="brightness_row">
+                                        <property name="title">_Brightness</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Percent</property>
+                                        <property name="numeric">True</property>
+                                        <property name="adjustment">
+                                          <object class="GtkAdjustment">
+                                            <property name="lower">0</property>
+                                            <property name="upper">100</property>
+                                            <property name="step-increment">1</property>
+                                            <property name="page-increment">10</property>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="PmPortGroup" id="port1"/>
+                                </child>
+                                <child>
+                                  <object class="PmPortGroup" id="port2"/>
+                                </child>
+                                <child>
+                                  <object class="PmPortGroup" id="port3"/>
+                                </child>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

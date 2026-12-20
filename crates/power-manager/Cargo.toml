@@ -1,0 +1,23 @@
+[package]
+name = "power-manager"
+description = "GNOME app for Anker Prime chargers: live port status and screen brightness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+prime-proto.workspace = true
+prime-ble.workspace = true
+anker-cloud.workspace = true
+tokio.workspace = true
+rand.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6", "gtk_v4_10"] }
+async-channel = "2"
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

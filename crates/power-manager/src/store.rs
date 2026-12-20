@@ -1,0 +1,334 @@
+//! What the app keeps between runs.
+//!
+//! * Secret Service (via `oo7`, which uses the secret portal inside Flatpak):
+//!   the Anker session (token + account ID, never the password) and the guest ID.
+//! * `$XDG_CONFIG_HOME/power-manager/state.json`: non-secret state, i.e.
+//!   guest mode on/off, chargers paired in guest mode, preferences and the
+//!   "this computer" port cache.
+
+use crate::config::{APP_ID, CONFIG_DIR_NAME};
+use crate::model::PairedCharger;
+use anker_cloud::{ClientInfo, Credentials, Region};
+use prime_proto::account::{self, GuestIdSource, GuestIdStore};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// A signed-in Anker session. Stored as JSON in the Secret Service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSession {
+    pub region: Region,
+    pub country: String,
+    pub email: String,
+    /// Anker account ID: the ID chargers bound to this account accept.
+    pub user_id: String,
+    pub auth_token: String,
+    /// Unix seconds.
+    pub token_expires_at: Option<i64>,
+    pub nick_name: Option<String>,
+    /// Our terminal id (`Openudid`), random per sign-in.
+    pub openudid: String,
+}
+
+impl AccountSession {
+    pub fn credentials(&self) -> Credentials {
+        Credentials {
+            user_id: self.user_id.clone(),
+            auth_token: self.auth_token.clone(),
+        }
+    }
+
+    pub fn client_info(&self) -> ClientInfo {
+        ClientInfo::new(self.region, &self.country, &self.openudid)
+    }
+
+    /// What the UI may show.
+    pub fn summary(&self) -> AccountSummary {
+        AccountSummary {
+            email: self.email.clone(),
+            nick_name: self.nick_name.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSummary {
+    pub email: String,
+    pub nick_name: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Secret Service
+
+const KIND_SESSION: &str = "anker-session";
+const KIND_GUEST: &str = "guest-id";
+
+fn attrs(kind: &'static str) -> [(&'static str, &'static str); 2] {
+    [("application", APP_ID), ("kind", kind)]
+}
+
+async fn keyring() -> Result<oo7::Keyring, String> {
+    oo7::Keyring::new()
+        .await
+        .map_err(|e| format!("cannot open the keyring: {e}"))
+}
+
+async fn load_secret(kind: &'static str) -> Result<Option<Vec<u8>>, String> {
+    let k = keyring().await?;
+    let _ = k.unlock().await;
+    let items = k
+        .search_items(&attrs(kind))
+        .await
+        .map_err(|e| format!("cannot search the keyring: {e}"))?;
+    match items.first() {
+        None => Ok(None),
+        Some(item) => {
+            let _ = item.unlock().await;
+            let s = item
+                .secret()
+                .await
+                .map_err(|e| format!("cannot read from the keyring: {e}"))?;
+            Ok(Some(s.to_vec()))
+        }
+    }
+}
+
+async fn save_secret(kind: &'static str, label: &str, value: &[u8]) -> Result<(), String> {
+    let k = keyring().await?;
+    let _ = k.unlock().await;
+    k.create_item(label, &attrs(kind), value.to_vec(), true)
+        .await
+        .map_err(|e| format!("cannot save to the keyring: {e}"))
+}
+
+pub async fn load_account() -> Result<Option<AccountSession>, String> {
+    match load_secret(KIND_SESSION).await? {
+        None => Ok(None),
+        // An unreadable entry (an older format) counts as signed out.
+        Some(b) => Ok(serde_json::from_slice(&b).ok()),
+    }
+}
+
+pub async fn save_account(s: &AccountSession) -> Result<(), String> {
+    let json = serde_json::to_vec(s).expect("session serializes");
+    save_secret(KIND_SESSION, "Power Manager: Anker session", &json).await
+}
+
+pub async fn delete_account() -> Result<(), String> {
+    let k = keyring().await?;
+    k.delete(&attrs(KIND_SESSION))
+        .await
+        .map_err(|e| format!("cannot delete from the keyring: {e}"))
+}
+
+/// A [`GuestIdStore`] over a value already read from the keyring; remembers
+/// whether a new ID has to be written back.
+#[derive(Debug, Default)]
+pub struct LoadedGuestId {
+    pub value: Option<String>,
+    pub needs_save: bool,
+}
+
+impl GuestIdStore for LoadedGuestId {
+    type Error = Infallible;
+
+    fn load(&mut self) -> Result<Option<String>, Infallible> {
+        Ok(self.value.clone())
+    }
+
+    fn save(&mut self, id: &str) -> Result<(), Infallible> {
+        self.value = Some(id.into());
+        self.needs_save = true;
+        Ok(())
+    }
+}
+
+/// The guest ID from what the keyring held, creating one if needed.
+pub fn resolve_guest_id(stored: Option<String>) -> (String, bool) {
+    let mut s = LoadedGuestId {
+        value: stored,
+        needs_save: false,
+    };
+    let (id, src) = match account::guest_id(&mut s, &mut rand::rngs::OsRng) {
+        Ok(x) => x,
+        Err(never) => match never {},
+    };
+    (id, src == GuestIdSource::Created)
+}
+
+pub async fn load_guest_id() -> Result<Option<String>, String> {
+    Ok(load_secret(KIND_GUEST)
+        .await?
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string()))
+}
+
+/// The guest ID, created and saved on first use.
+pub async fn guest_id() -> Result<String, String> {
+    let (id, save) = resolve_guest_id(load_guest_id().await?);
+    if save {
+        save_secret(KIND_GUEST, "Power Manager: guest ID", id.as_bytes()).await?;
+    }
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// Non-secret state
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prefs {
+    /// Work out which port powers this computer.
+    pub detect_this_computer: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            detect_this_computer: true,
+        }
+    }
+}
+
+/// A remembered "this computer" port for one charger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedPort {
+    pub port: usize,
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppState {
+    pub guest_enabled: bool,
+    pub paired: Vec<PairedCharger>,
+    pub prefs: Prefs,
+    /// By charger serial (or address when the serial is unknown).
+    pub this_computer: BTreeMap<String, CachedPort>,
+}
+
+impl AppState {
+    pub fn add_paired(&mut self, mac: &str, name: Option<String>) {
+        if let Some(p) = self.paired.iter_mut().find(|p| p.mac == mac) {
+            if name.is_some() {
+                p.name = name;
+            }
+        } else {
+            self.paired.push(PairedCharger {
+                mac: mac.to_string(),
+                name,
+            });
+        }
+    }
+
+    pub fn is_paired(&self, mac: &str) -> bool {
+        self.paired.iter().any(|p| p.mac == mac)
+    }
+}
+
+/// `$XDG_CONFIG_HOME/power-manager` (inside Flatpak that is
+/// `~/.var/app/<id>/config/power-manager`).
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|x| !x.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join(CONFIG_DIR_NAME)
+}
+
+pub fn load_state(dir: &Path) -> AppState {
+    fs::read(dir.join("state.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_state(dir: &Path, s: &AppState) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join("state.json");
+    let tmp = dir.join(".state.json.tmp");
+    let data = serde_json::to_vec_pretty(s).expect("state serializes");
+    let mut f =
+        fs::File::create(&tmp).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    f.write_all(&data)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_id_created_once() {
+        let (a, save) = resolve_guest_id(None);
+        assert!(save);
+        assert!(account::is_account_id(&a));
+        let (b, save) = resolve_guest_id(Some(a.clone()));
+        assert!(!save);
+        assert_eq!(a, b);
+        let (c, save) = resolve_guest_id(Some("garbage".into()));
+        assert!(save);
+        assert!(account::is_account_id(&c));
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("pm");
+        assert_eq!(load_state(&dir), AppState::default());
+        assert!(load_state(&dir).prefs.detect_this_computer, "on by default");
+        let mut s = AppState {
+            guest_enabled: true,
+            ..Default::default()
+        };
+        s.add_paired("22:22:22:22:22:22", Some("AQLDJW1".into()));
+        s.add_paired("22:22:22:22:22:22", None);
+        assert_eq!(s.paired.len(), 1);
+        assert_eq!(s.paired[0].name.as_deref(), Some("AQLDJW1"));
+        s.this_computer.insert(
+            "AQLDJW1".into(),
+            CachedPort {
+                port: 1,
+                confirmed: true,
+            },
+        );
+        s.prefs.detect_this_computer = false;
+        save_state(&dir, &s).unwrap();
+        assert_eq!(load_state(&dir), s);
+        assert!(s.is_paired("22:22:22:22:22:22"));
+        // unknown or missing fields fall back to defaults
+        fs::write(
+            dir.join("state.json"),
+            br#"{"guest_enabled": true, "x": 1}"#,
+        )
+        .unwrap();
+        let s = load_state(&dir);
+        assert!(s.guest_enabled && s.prefs.detect_this_computer);
+    }
+
+    #[test]
+    fn session_json_round_trip() {
+        let s = AccountSession {
+            region: Region::Eu,
+            country: "DE".into(),
+            email: "a@b.c".into(),
+            user_id: "8a2f6c0e5d1b4f37a9c2e8b1d0f3a6c45e7b9d21".into(),
+            auth_token: "tok".into(),
+            token_expires_at: Some(1),
+            nick_name: None,
+            openudid: "x".into(),
+        };
+        let j = serde_json::to_vec(&s).unwrap();
+        assert_eq!(serde_json::from_slice::<AccountSession>(&j).unwrap(), s);
+        assert_eq!(s.summary().email, "a@b.c");
+        assert_eq!(s.credentials().user_id, s.user_id);
+    }
+}

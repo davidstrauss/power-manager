@@ -1,0 +1,657 @@
+//! The background thread: a tokio runtime doing all Bluetooth, HTTP and
+//! keyring work. The UI sends [`Cmd`]s and receives [`Event`]s; nothing here
+//! touches GTK.
+
+use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger};
+use crate::store::{self, AccountSession, AccountSummary, AppState};
+use anker_cloud::{AnkerClient, ClientInfo, Region};
+use prime_ble::allowlist::Entry;
+use prime_ble::{Allowlist, ConnectOptions, Session};
+use prime_proto::a2687::Status;
+use prime_proto::frame::FUNCTION_TELEMETRY;
+use prime_proto::opcodes::{BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
+use prime_proto::requests::{self, Brightness, StatusBody};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+/// The app's hard allowlist: the handshake, read all info (`02 00`), bind
+/// success (`02 0A`, which the official app sends on every connection and
+/// which pairs a reset charger) and screen brightness (`02 04`). Nothing
+/// else can reach the charger.
+static EXTRA: [Entry; 3] = [
+    Entry {
+        opcode: GET_ALL_INFO,
+        function: FUNCTION_TELEMETRY,
+        why: "read: get all device info",
+    },
+    Entry {
+        opcode: BIND_SUCCESS,
+        function: FUNCTION_TELEMETRY,
+        why: "bind success, sent on connect as the official app does",
+    },
+    Entry {
+        opcode: SET_BRIGHTNESS,
+        function: FUNCTION_TELEMETRY,
+        why: "write: screen brightness",
+    },
+];
+pub const ALLOWLIST: Allowlist = Allowlist::new(&EXTRA);
+
+/// Country sent in bind success (the official app's default).
+const BIND_COUNTRY: &str = "US";
+const SCAN_TIME: Duration = Duration::from_secs(6);
+/// Re-poll when no frame arrived for this long.
+const POLL_AFTER: Duration = Duration::from_secs(5);
+/// Give up when no frame arrived for this long.
+const LOST_AFTER: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+pub enum Cmd {
+    /// Load the saved session, guest ID state and app state.
+    Restore,
+    SignIn {
+        email: String,
+        password: String,
+        region: Region,
+    },
+    SignOut,
+    EnableGuest,
+    /// Reload the account's devices and scan for chargers nearby.
+    Refresh,
+    /// `session` is chosen by the UI; events carry it back.
+    Connect {
+        session: u64,
+        mac: String,
+        identity: IdentityKind,
+        name: Option<String>,
+    },
+    /// Bind a (reset) charger to the guest ID, then connect.
+    Pair {
+        session: u64,
+        mac: String,
+        name: Option<String>,
+    },
+    Disconnect,
+    SetBrightness(u8),
+    SetDetectThisComputer(bool),
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Restored {
+        account: Option<AccountSummary>,
+        state: AppState,
+    },
+    SignInFinished(Result<AccountSummary, String>),
+    SignedOut,
+    GuestEnabled(Result<(), String>),
+    Devices(Result<Vec<AccountDevice>, String>),
+    Nearby(Result<Vec<NearbyCharger>, String>),
+    RefreshFinished,
+    /// The saved state changed (a charger was paired, a preference set).
+    State(AppState),
+    /// Something to show briefly.
+    Toast(String),
+    /// About the session with id `session` (older sessions' events are stale).
+    Charger {
+        session: u64,
+        event: ChargerEvent,
+    },
+}
+
+#[derive(Debug)]
+pub enum ChargerEvent {
+    Progress(String),
+    Pairing,
+    Connected {
+        serial: Option<String>,
+    },
+    Status(Box<Status>),
+    /// The charger acknowledged a brightness write (`true` = success status).
+    BrightnessAck(bool),
+    Ended(EndReason),
+}
+
+pub type EventTx = async_channel::Sender<Event>;
+
+/// Start the backend thread.
+pub fn spawn() -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("backend".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            rt.block_on(Backend::new(ev_tx).run(cmd_rx));
+        })
+        .expect("backend thread");
+    (cmd_tx, ev_rx)
+}
+
+fn now_secs() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+enum SessCmd {
+    Brightness(u8),
+    Close,
+}
+
+struct Running {
+    tx: mpsc::UnboundedSender<SessCmd>,
+    task: JoinHandle<()>,
+}
+
+struct Backend {
+    ev: EventTx,
+    dir: PathBuf,
+    state: AppState,
+    account: Option<AccountSession>,
+    guest: Option<String>,
+    session: Option<Running>,
+}
+
+impl Backend {
+    fn new(ev: EventTx) -> Self {
+        let dir = store::config_dir();
+        Backend {
+            ev,
+            state: store::load_state(&dir),
+            dir,
+            account: None,
+            guest: None,
+            session: None,
+        }
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.ev.try_send(e);
+    }
+
+    fn save_state(&self) {
+        if let Err(e) = store::save_state(&self.dir, &self.state) {
+            self.emit(Event::Toast(format!("Could not save settings: {e}")));
+        }
+        self.emit(Event::State(self.state.clone()));
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+        while let Some(cmd) = rx.recv().await {
+            self.handle(cmd).await;
+        }
+        self.stop_session().await;
+    }
+
+    async fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Restore => {
+                self.account = match store::load_account().await {
+                    Ok(a) => a,
+                    Err(e) => {
+                        self.emit(Event::Toast(format!("Keyring: {e}")));
+                        None
+                    }
+                };
+                if self.state.guest_enabled {
+                    self.guest = store::guest_id().await.ok();
+                }
+                self.emit(Event::Restored {
+                    account: self.account.as_ref().map(AccountSession::summary),
+                    state: self.state.clone(),
+                });
+            }
+            Cmd::SignIn {
+                email,
+                password,
+                region,
+            } => {
+                let r = sign_in(&email, &password, region).await;
+                match r {
+                    Ok(s) => {
+                        if let Err(e) = store::save_account(&s).await {
+                            self.emit(Event::Toast(format!(
+                                "Signed in, but the session could not be saved: {e}"
+                            )));
+                        }
+                        let summary = s.summary();
+                        self.account = Some(s);
+                        self.emit(Event::SignInFinished(Ok(summary)));
+                    }
+                    Err(e) => self.emit(Event::SignInFinished(Err(e))),
+                }
+            }
+            Cmd::SignOut => {
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|_| self.account.is_some())
+                {
+                    self.stop_session().await;
+                }
+                self.account = None;
+                if let Err(e) = store::delete_account().await {
+                    self.emit(Event::Toast(format!("Keyring: {e}")));
+                }
+                self.emit(Event::SignedOut);
+            }
+            Cmd::EnableGuest => match store::guest_id().await {
+                Ok(id) => {
+                    self.guest = Some(id);
+                    self.state.guest_enabled = true;
+                    self.save_state();
+                    self.emit(Event::GuestEnabled(Ok(())));
+                }
+                Err(e) => self.emit(Event::GuestEnabled(Err(e))),
+            },
+            Cmd::Refresh => {
+                // Runs on its own so a slow scan does not hold up connecting.
+                let account = self.account.clone();
+                // Scanning while connected could disturb the session.
+                let scan = self.session.as_ref().is_none_or(|r| r.task.is_finished());
+                let ev = self.ev.clone();
+                tokio::spawn(async move {
+                    if let Some(a) = account {
+                        let _ = ev.try_send(Event::Devices(account_devices(&a).await));
+                    }
+                    if scan {
+                        let _ = ev.try_send(Event::Nearby(scan_nearby().await));
+                    }
+                    let _ = ev.try_send(Event::RefreshFinished);
+                });
+            }
+            Cmd::Connect {
+                session,
+                mac,
+                identity,
+                name,
+            } => {
+                let id = match identity {
+                    IdentityKind::Account => self.account.as_ref().map(|a| a.user_id.clone()),
+                    IdentityKind::Guest => self.guest_id().await,
+                };
+                self.start_session(session, mac, id, false, name).await;
+            }
+            Cmd::Pair { session, mac, name } => {
+                let id = self.guest_id().await;
+                self.start_session(session, mac, id, true, name).await;
+            }
+            Cmd::Disconnect => self.stop_session().await,
+            Cmd::SetBrightness(v) => {
+                if let Some(r) = &self.session {
+                    let _ = r.tx.send(SessCmd::Brightness(v));
+                }
+            }
+            Cmd::SetDetectThisComputer(on) => {
+                self.state.prefs.detect_this_computer = on;
+                self.save_state();
+            }
+        }
+    }
+
+    async fn guest_id(&mut self) -> Option<String> {
+        if self.guest.is_none() {
+            match store::guest_id().await {
+                Ok(id) => self.guest = Some(id),
+                Err(e) => self.emit(Event::Toast(format!("Keyring: {e}"))),
+            }
+        }
+        self.guest.clone()
+    }
+
+    async fn stop_session(&mut self) {
+        if let Some(r) = self.session.take() {
+            let _ = r.tx.send(SessCmd::Close);
+            let abort = r.task.abort_handle();
+            if tokio::time::timeout(Duration::from_secs(5), r.task)
+                .await
+                .is_err()
+            {
+                abort.abort();
+            }
+        }
+    }
+
+    async fn start_session(
+        &mut self,
+        id: u64,
+        mac: String,
+        user_id: Option<String>,
+        pair: bool,
+        name: Option<String>,
+    ) {
+        self.stop_session().await;
+        let ev = self.ev.clone();
+        let send = move |event| {
+            let _ = ev.try_send(Event::Charger { session: id, event });
+        };
+        let Some(user_id) = user_id else {
+            send(ChargerEvent::Ended(EndReason::Failed(
+                "Sign in, or use the app without an account, first.".into(),
+            )));
+            return;
+        };
+        let Some(addr) = prime_ble::parse_address(&mac) else {
+            send(ChargerEvent::Ended(EndReason::Failed(format!(
+                "{mac} is not a Bluetooth address."
+            ))));
+            return;
+        };
+        if pair {
+            // Remember the charger before trying: a half-finished pairing
+            // still leaves it bound to the guest ID.
+            self.state.add_paired(&addr.to_string(), name);
+            self.save_state();
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_session(addr, user_id, pair, rx, send));
+        self.session = Some(Running { tx, task });
+    }
+}
+
+async fn account_devices(a: &AccountSession) -> Result<Vec<AccountDevice>, String> {
+    let c = AnkerClient::new(a.client_info()).map_err(|e| cloud_message(&e))?;
+    c.with_credentials(a.credentials())
+        .devices()
+        .await
+        .map(|(d, _)| d.iter().map(AccountDevice::from).collect())
+        .map_err(|e| cloud_message(&e))
+}
+
+async fn scan_nearby() -> Result<Vec<NearbyCharger>, String> {
+    prime_ble::scan::chargers(SCAN_TIME)
+        .await
+        .map(|found| {
+            found
+                .into_iter()
+                .map(|f| NearbyCharger {
+                    mac: f.address.to_string(),
+                    name: f.name,
+                })
+                .collect()
+        })
+        .map_err(|e| ble_message(&e))
+}
+
+async fn sign_in(email: &str, password: &str, region: Region) -> Result<AccountSession, String> {
+    let openudid: String = {
+        use rand::RngCore;
+        let mut b = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut b);
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    };
+    let country = region.default_country().to_string();
+    let mut client = AnkerClient::new(ClientInfo::new(region, &country, &openudid))
+        .map_err(|e| cloud_message(&e))?;
+    let (info, _) = client
+        .login(email.trim(), password)
+        .await
+        .map_err(|e| cloud_message(&e))?;
+    Ok(AccountSession {
+        region,
+        country,
+        email: info.email.unwrap_or_else(|| email.trim().to_string()),
+        user_id: info.user_id,
+        auth_token: info.auth_token,
+        token_expires_at: info.token_expires_at,
+        nick_name: info.nick_name,
+        openudid,
+    })
+}
+
+/// A sentence for the UI from a cloud error.
+pub fn cloud_message(e: &anker_cloud::Error) -> String {
+    if let Some(api) = e.api() {
+        match api.code {
+            26108 | 26156 => {
+                return "Wrong email or password. If they are right, the account may be in the \
+                        other region."
+                    .into()
+            }
+            26050..=26055 => {
+                return "Anker asks to verify this sign-in by email. Sign in once in the Anker \
+                        app, then try again."
+                    .into()
+            }
+            401 | 403 | 26084 => {
+                return "The Anker session has expired. Sign out and sign in again.".into()
+            }
+            100053 | 429 => return "Too many attempts. Wait a few minutes and try again.".into(),
+            _ => {}
+        }
+    }
+    match e {
+        anker_cloud::Error::Transport { .. } => {
+            "Could not reach Anker's servers. Check the internet connection.".into()
+        }
+        anker_cloud::Error::Http {
+            status: 401 | 403, ..
+        } => "The Anker session has expired. Sign out and sign in again.".into(),
+        other => format!("Anker's servers answered with an error: {other}"),
+    }
+}
+
+pub fn ble_message(e: &prime_ble::Error) -> String {
+    use prime_ble::Error as E;
+    match e {
+        E::AdapterOff => "Bluetooth is off. Switch it on in Settings.".into(),
+        E::Bluetooth(s) if s.to_lowercase().contains("org.bluez") => {
+            "The Bluetooth service is not available.".into()
+        }
+        _ => {
+            let mut s = e.to_string();
+            if let Some(c) = s.get(..1) {
+                s = c.to_uppercase() + &s[1..];
+            }
+            if !s.ends_with('.') {
+                s.push('.');
+            }
+            s
+        }
+    }
+}
+
+fn end_reason(e: &prime_ble::Error) -> EndReason {
+    if e.is_account_refusal() {
+        EndReason::Refused
+    } else if e.is_out_of_range() {
+        EndReason::OutOfRange
+    } else {
+        EndReason::Failed(ble_message(e))
+    }
+}
+
+async fn establish(
+    addr: prime_ble::Address,
+    user_id: &str,
+    opts: &ConnectOptions,
+    send: &(impl Fn(ChargerEvent) + Send),
+) -> Result<Session, prime_ble::Error> {
+    Session::establish(addr, user_id, ALLOWLIST, opts, |step| {
+        send(ChargerEvent::Progress(step.describe().to_string()))
+    })
+    .await
+}
+
+/// Bind a reset charger to `user_id`: a handshake that tolerates the identity
+/// refusal an unbound charger may give, then bind success.
+async fn pair(
+    addr: prime_ble::Address,
+    user_id: &str,
+    send: &(impl Fn(ChargerEvent) + Send),
+) -> Result<(), prime_ble::Error> {
+    let opts = ConnectOptions {
+        tolerate_identity_refusal: true,
+        ..ConnectOptions::default()
+    };
+    let mut s = establish(addr, user_id, &opts, send).await?;
+    let r = s
+        .request(
+            FUNCTION_TELEMETRY,
+            BIND_SUCCESS,
+            &requests::bind_success(now_secs(), user_id, BIND_COUNTRY),
+            Duration::from_secs(6),
+        )
+        .await;
+    // Let the charger settle before dropping the link.
+    let _ = s.recv(Duration::from_secs(2)).await;
+    s.close().await;
+    r.map(|_| ())
+}
+
+/// Ask for a status snapshot and send bind success, as the official app does
+/// on connect and when the charger goes quiet.
+async fn poll(s: &Session, user_id: &str) -> Result<(), prime_ble::Error> {
+    let t = now_secs();
+    s.send(
+        FUNCTION_TELEMETRY,
+        GET_ALL_INFO,
+        &requests::get_all_info(StatusBody::Public, t),
+    )
+    .await?;
+    s.send(
+        FUNCTION_TELEMETRY,
+        BIND_SUCCESS,
+        &requests::bind_success(t, user_id, BIND_COUNTRY),
+    )
+    .await
+}
+
+async fn run_session(
+    addr: prime_ble::Address,
+    user_id: String,
+    pairing: bool,
+    mut rx: mpsc::UnboundedReceiver<SessCmd>,
+    send: impl Fn(ChargerEvent) + Send + Sync + 'static,
+) {
+    if pairing {
+        send(ChargerEvent::Pairing);
+        if let Err(e) = pair(addr, &user_id, &send).await {
+            send(ChargerEvent::Ended(end_reason(&e)));
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let mut s = match establish(addr, &user_id, &ConnectOptions::default(), &send).await {
+        Ok(s) => s,
+        Err(e) => {
+            send(ChargerEvent::Ended(end_reason(&e)));
+            return;
+        }
+    };
+    send(ChargerEvent::Connected {
+        serial: s.info().serial.clone(),
+    });
+    let end = async {
+        poll(&s, &user_id).await?;
+        let mut status = Status::default();
+        let mut last_rx = Instant::now();
+        let mut last_poll = Instant::now();
+        loop {
+            loop {
+                match rx.try_recv() {
+                    Ok(SessCmd::Brightness(v)) => {
+                        if let Ok(b) = Brightness::new(v) {
+                            s.send(
+                                FUNCTION_TELEMETRY,
+                                SET_BRIGHTNESS,
+                                &requests::set_brightness(b, now_secs()),
+                            )
+                            .await?;
+                        }
+                    }
+                    Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                        return Ok(EndReason::Closed)
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => break,
+                }
+            }
+            match s.recv(Duration::from_millis(250)).await? {
+                Some(i) => {
+                    last_rx = Instant::now();
+                    if i.is_reply_to(SET_BRIGHTNESS) {
+                        send(ChargerEvent::BrightnessAck(
+                            i.status.is_some_and(|st| st.is_success()),
+                        ));
+                        s.send(
+                            FUNCTION_TELEMETRY,
+                            GET_ALL_INFO,
+                            &requests::get_all_info(StatusBody::Public, now_secs()),
+                        )
+                        .await?;
+                    }
+                    if let Some(st) = i.a2687_status() {
+                        status.merge(&st);
+                        send(ChargerEvent::Status(Box::new(status.clone())));
+                    }
+                }
+                None => {
+                    let quiet = last_rx.elapsed();
+                    if quiet > LOST_AFTER {
+                        return Ok(EndReason::Lost("The charger stopped sending data.".into()));
+                    }
+                    if quiet > POLL_AFTER && last_poll.elapsed() > POLL_AFTER {
+                        last_poll = Instant::now();
+                        poll(&s, &user_id).await?;
+                    }
+                }
+            }
+        }
+    }
+    .await;
+    s.close().await;
+    send(ChargerEvent::Ended(match end {
+        Ok(r) => r,
+        Err(prime_ble::Error::Disconnected) => {
+            EndReason::Lost("The charger closed the connection.".into())
+        }
+        Err(e) => EndReason::Lost(ble_message(&e)),
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prime_proto::Frame;
+
+    #[test]
+    fn allowlist_is_minimal() {
+        let ok = |f: u8, op: u16| {
+            ALLOWLIST
+                .check(&Frame::request(f, op, vec![1], true))
+                .is_ok()
+        };
+        assert!(ok(FUNCTION_TELEMETRY, GET_ALL_INFO));
+        assert!(ok(FUNCTION_TELEMETRY, SET_BRIGHTNESS));
+        assert!(ok(FUNCTION_TELEMETRY, BIND_SUCCESS));
+        // no legacy bind, no reset, no other setting
+        for op in [0x0023, 0x0201, 0x0202, 0x0203, 0x0205, 0x0207, 0x0300] {
+            assert!(!ok(FUNCTION_TELEMETRY, op), "{op:04x}");
+            assert!(!ok(0x01, op), "{op:04x}");
+        }
+        assert_eq!(ALLOWLIST.entries().count(), 10);
+    }
+
+    #[test]
+    fn ble_messages_read_as_sentences() {
+        assert_eq!(
+            ble_message(&prime_ble::Error::Disconnected),
+            "The charger disconnected."
+        );
+        assert!(ble_message(&prime_ble::Error::AdapterOff).contains("Settings"));
+        let a = prime_ble::parse_address("11:22:33:44:55:66").unwrap();
+        assert_eq!(
+            end_reason(&prime_ble::Error::NotFound(a)),
+            EndReason::OutOfRange
+        );
+    }
+}
