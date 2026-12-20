@@ -198,7 +198,7 @@
                               <object class="AdwSwitchRow" id="detect_row">
                                 <property name="title">_Detect This Computer's Port</property>
                                 <property name="use-underline">True</property>
-                                <property name="subtitle">Finds the port powering this computer by loading the processor in three short steps, and labels it only on a clear match. Never runs on battery.</property>
+                                <property name="subtitle">Finds the port powering this laptop. When it is the only port in use, switches it off for about a second (only with a battery at 20% or more); otherwise busies the processor in short steps. Labels a port only when sure.</property>
                                 <property name="subtitle-lines">0</property>
                                 <property name="active">True</property>
                               </object>
@@ -328,39 +328,19 @@
                                   <object class="AdwPreferencesGroup" id="test_group">
                                     <property name="visible">False</property>
                                     <property name="title">Finding This Computer's Port</property>
-                                    <property name="description">The processor is loaded in three steps of 4 seconds, and each port's power is compared with them. Fans may spin up. The chart shows only the charger's own readings.</property>
+                                    <property name="description">Which port powers this laptop</property>
                                     <property name="header-suffix">
-                                      <object class="GtkBox">
-                                        <property name="spacing">6</property>
+                                      <object class="GtkButton" id="test_dismiss_button">
+                                        <property name="icon-name">window-close-symbolic</property>
                                         <property name="valign">center</property>
-                                        <child>
-                                          <object class="GtkButton" id="test_again_button">
-                                            <property name="label">Check _Again</property>
-                                            <property name="use-underline">True</property>
-                                            <property name="visible">False</property>
-                                            <property name="action-name">win.check-this-computer</property>
-                                            <property name="tooltip-text">Run the load test again</property>
-                                            <accessibility>
-                                              <property name="label">Check this computer's port again</property>
-                                            </accessibility>
-                                            <style>
-                                              <class name="flat"/>
-                                            </style>
-                                          </object>
-                                        </child>
-                                        <child>
-                                          <object class="GtkButton" id="test_dismiss_button">
-                                            <property name="label">_Dismiss</property>
-                                            <property name="use-underline">True</property>
-                                            <property name="visible">False</property>
-                                            <accessibility>
-                                              <property name="label">Dismiss the load test result</property>
-                                            </accessibility>
-                                            <style>
-                                              <class name="flat"/>
-                                            </style>
-                                          </object>
-                                        </child>
+                                        <property name="tooltip-text">Dismiss</property>
+                                        <accessibility>
+                                          <property name="label">Dismiss</property>
+                                        </accessibility>
+                                        <style>
+                                          <class name="flat"/>
+                                          <class name="circular"/>
+                                        </style>
                                       </object>
                                     </property>
                                     <child>
@@ -371,8 +351,49 @@
                                         <child type="prefix">
                                           <object class="AdwSpinner" id="test_spinner">
                                             <accessibility>
-                                              <property name="label">Load test running</property>
+                                              <property name="label">Checking</property>
                                             </accessibility>
+                                          </object>
+                                        </child>
+                                        <child type="prefix">
+                                          <object class="GtkImage" id="test_result_icon">
+                                            <property name="visible">False</property>
+                                            <property name="icon-name">dialog-information-symbolic</property>
+                                            <property name="accessible-role">presentation</property>
+                                          </object>
+                                        </child>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="test_again_button">
+                                            <property name="label">Check _Again</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="visible">False</property>
+                                            <property name="valign">center</property>
+                                            <property name="action-name">win.check-this-computer</property>
+                                            <property name="tooltip-text">Check again which port powers this computer</property>
+                                            <accessibility>
+                                              <property name="label">Check this computer's port again</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="switch_row">
+                                        <property name="visible">False</property>
+                                        <property name="title">Find This Computer's Port</property>
+                                        <property name="use-markup">False</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <child type="suffix">
+                                          <object class="GtkButton" id="switch_button">
+                                            <property name="label">_Find</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="valign">center</property>
+                                            <accessibility>
+                                              <property name="label">Find this computer's port</property>
+                                            </accessibility>
+                                            <style>
+                                              <class name="suggested-action"/>
+                                            </style>
                                           </object>
                                         </child>
                                       </object>
@@ -381,9 +402,28 @@
                                       <object class="AdwExpanderRow" id="test_details">
                                         <property name="title">_Details</property>
                                         <property name="use-underline">True</property>
-                                        <property name="subtitle">The load steps and each port's power and match</property>
+                                        <property name="subtitle">How it checks, and each port's result</property>
                                         <child>
                                           <object class="GtkListBoxRow">
+                                            <property name="activatable">False</property>
+                                            <property name="selectable">False</property>
+                                            <property name="child">
+                                              <object class="GtkLabel" id="test_explain">
+                                                <property name="wrap">True</property>
+                                                <property name="wrap-mode">word-char</property>
+                                                <property name="xalign">0</property>
+                                                <property name="selectable">True</property>
+                                                <property name="margin-start">12</property>
+                                                <property name="margin-end">12</property>
+                                                <property name="margin-top">12</property>
+                                                <property name="margin-bottom">12</property>
+                                                <property name="label">The switch test switches a port that supplies power off for about a second and watches whether this laptop goes onto battery: that confirms the port. It runs on its own only when one port supplies power, asks first when several do, and never runs without a battery, below 20%, or off external power. The load test busies the processor in three steps of 4 seconds and compares each port's power with them; fans may spin up. It often can't tell, because a charging laptop takes the same power whatever the processor does. The chart shows only the charger's own readings.</property>
+                                              </object>
+                                            </property>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkListBoxRow" id="test_chart_row">
                                             <property name="activatable">False</property>
                                             <property name="selectable">False</property>
                                             <property name="focusable">False</property>
@@ -425,7 +465,7 @@
                                             <property name="use-underline">True</property>
                                             <property name="valign">center</property>
                                             <property name="action-name">win.check-this-computer</property>
-                                            <property name="tooltip-text">Run the load test again to see which port powers this computer</property>
+                                            <property name="tooltip-text">Check again which port powers this computer</property>
                                             <accessibility>
                                               <property name="label">Check this computer's port again</property>
                                             </accessibility>

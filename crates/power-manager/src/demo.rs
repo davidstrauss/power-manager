@@ -3,9 +3,13 @@
 //!
 //! Started with the hidden `--demo` switch or `POWER_MANAGER_DEMO=1`
 //! (`--demo=travel` or `POWER_MANAGER_DEMO=travel` starts with travel mode on
-//! over an airplane Wi-Fi; `detect` runs the "this computer" load test on
-//! connecting, as Check Again does in any scenario: the laptop's simulated
-//! draw rises while the simulated load is on, and the real scoring decides).
+//! over an airplane Wi-Fi; `detect` has the laptop alone on C1, so the
+//! "this computer" switch test runs on its own on connecting: C1 switches
+//! off, the simulated laptop goes onto battery, and the real switch test
+//! confirms C1. In the other scenarios Check Again runs the load test (a
+//! phone is on C2), where the laptop's simulated draw rises while the
+//! simulated load is on and the real scoring decides, and "Find This
+//! Computer's Port" then runs the switch test on C1 and C2).
 //! It answers the UI's [`Cmd`]s with [`Event`]s like
 //! the real backend, but touches no Bluetooth, keyring, network,
 //! NetworkManager or saved settings: every write only changes the fake state
@@ -13,9 +17,10 @@
 
 use crate::airplane::{self, Matcher};
 use crate::backend::{ChargerEvent, Cmd, Event, EventTx};
-use crate::load_test::{self, Run, Step};
+use crate::load_test::{self, PortScore, Run, Step};
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{AccountSummary, AppState};
+use crate::switch_test::{self, Offer as SwitchOffer, SwitchView};
 use crate::this_computer::{Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, SavedProfile, TravelLimits, TravelView};
 use crate::update::{self, FirmwareEvent, Offer, Op, OpEvent, Readiness};
@@ -112,12 +117,28 @@ const TICK: Duration = Duration::from_secs(1);
 const LAPTOP: usize = 0;
 /// How much more the laptop draws with the processor fully loaded.
 const LAPTOP_RISE: f64 = 7.5;
-/// The demo computer: on mains power, battery charging.
-const DEMO_POWER: PowerState = PowerState {
-    ac_online: Some(true),
-    battery_external: Some(true),
-    battery_percent: Some(76),
-};
+/// How often the switch test is moved on (as the real session reads sysfs).
+const FAST_TICK: Duration = Duration::from_millis(200);
+/// How long after its port goes off the simulated laptop reports being on
+/// battery.
+const LAPTOP_DROP: Duration = Duration::from_millis(400);
+
+/// The demo computer's power: on the charger's C1 and charging (named as on
+/// a ThinkPad), or on battery.
+fn demo_power(plugged: bool) -> PowerState {
+    PowerState {
+        ac_online: Some(plugged),
+        online: if plugged {
+            vec!["AC".into(), "ucsi-source-psy-USBC000:002".into()]
+        } else {
+            Vec::new()
+        },
+        battery_external: Some(plugged),
+        discharging: !plugged,
+        battery_percent: Some(76),
+    }
+}
+
 /// The firmware the fake update offers and installs.
 const NEW_FIRMWARE: u16 = 1700;
 /// Seconds the fake download takes.
@@ -213,6 +234,7 @@ fn demo_match() -> ThisComputer {
         percent: 96,
         steps_risen: 3,
         checked_at: unix_now().saturating_sub(120),
+        confirmed: false,
     }
 }
 
@@ -302,9 +324,11 @@ fn ports(t: f64, st: &Status, load: f64) -> [Option<PortReading>; PORT_COUNT] {
     ];
     std::array::from_fn(|i| {
         let on = st.controls[i].is_none_or(|c| c.on);
+        // Cable class 3: nothing plugged in.
+        let plugged = st.controls[i].is_none_or(|c| c.cable != 3);
         let (w, v) = want[i];
         let w = match caps.map(|c| c[i]) {
-            _ if !on => 0.0,
+            _ if !on || !plugged => 0.0,
             // A port limited to 0 W is off in custom mode.
             Some(0) => 0.0,
             // Held a little under its limit, as a negotiated PD contract is.
@@ -347,6 +371,10 @@ fn initial_status(scenario: Scenario, limits: TravelLimits) -> Status {
         custom_profile: Some(USER_PROFILE.to_vec()),
         ..Status::default()
     };
+    if scenario == Scenario::Detect {
+        // The laptop alone on the charger: no phone on C2.
+        st.controls[1] = Some(control(3));
+    }
     if scenario == Scenario::Travel {
         // Travel mode's limits are already on the charger.
         let watts = travel::allocate(
@@ -396,9 +424,38 @@ struct Session {
     travel: Controller,
     travel_shown: Option<TravelView>,
     this_computer: Option<ThisComputer>,
-    /// The real detector, deciding from the simulated load test.
+    /// The real detector, deciding from the simulated tests.
     detector: Detector,
     run: Option<Run>,
+    /// The last load test's scores, to order the switch test's ports.
+    scores: Option<[PortScore; PORT_COUNT]>,
+    /// The real switch test, against the fake charger and laptop.
+    switch: Option<switch_test::Run>,
+    switch_shown: Option<SwitchView>,
+    offer: SwitchOffer,
+    /// Since when the laptop's port has been off.
+    laptop_off_since: Option<Instant>,
+}
+
+impl Session {
+    /// The simulated laptop's power: on battery a moment after its port
+    /// goes off.
+    fn power(&mut self, now: Instant) -> PowerState {
+        let off = self.status.controls[LAPTOP].is_some_and(|c| !c.on);
+        if !off {
+            self.laptop_off_since = None;
+        } else if self.laptop_off_since.is_none() {
+            self.laptop_off_since = Some(now);
+        }
+        let dropped = self
+            .laptop_off_since
+            .is_some_and(|t| now.duration_since(t) >= LAPTOP_DROP);
+        demo_power(!dropped)
+    }
+
+    fn switching(&self) -> bool {
+        self.switch.as_ref().is_some_and(|r| r.active())
+    }
 }
 
 /// A simulated firmware update or picture upload, moved on every second.
@@ -509,13 +566,27 @@ impl Demo {
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let mut next_tick = tokio::time::Instant::now() + TICK;
+        let mut next_fast = tokio::time::Instant::now() + FAST_TICK;
         loop {
-            match tokio::time::timeout_at(next_tick, rx.recv()).await {
+            let switching = self.session.as_ref().is_some_and(Session::switching);
+            let deadline = if switching {
+                next_tick.min(next_fast)
+            } else {
+                next_tick
+            };
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(cmd)) => self.handle(cmd),
                 Ok(None) => break,
                 Err(_) => {
-                    next_tick += TICK;
-                    self.tick();
+                    let now = tokio::time::Instant::now();
+                    if now >= next_fast {
+                        next_fast = now + FAST_TICK;
+                        self.tick_switch();
+                    }
+                    if now >= next_tick {
+                        next_tick += TICK;
+                        self.tick();
+                    }
                 }
             }
         }
@@ -584,6 +655,9 @@ impl Demo {
                 self.start_session(session, true);
             }
             Cmd::Disconnect => self.end_session(),
+            // The switch test owns the port switches while it runs.
+            Cmd::Write(Write::PortSwitch { .. })
+                if self.session.as_ref().is_some_and(Session::switching) => {}
             Cmd::Write(w) => {
                 if let Some(s) = self.session.as_mut() {
                     apply(&mut s.status, &w);
@@ -604,10 +678,23 @@ impl Demo {
                 }
             }
             Cmd::CheckThisComputer => self.check(),
+            Cmd::FindThisComputer => {
+                if let Some(s) = self.session.as_mut() {
+                    let power = s.power(Instant::now());
+                    let plan = switch_test::plan(&s.status, &power, true, s.scores.as_ref());
+                    let a = s.detector.find_now(plan, Instant::now());
+                    self.apply(a, 1);
+                }
+            }
             Cmd::CancelDetection => {
                 if let Some(s) = self.session.as_mut() {
-                    let a = s.detector.on_cancel();
-                    self.apply(a, 1);
+                    if s.switching() {
+                        let step = s.switch.as_mut().and_then(|r| r.cancel(Instant::now()));
+                        self.switch_step(step);
+                    } else {
+                        let a = s.detector.on_cancel();
+                        self.apply(a, 1);
+                    }
                 }
             }
             Cmd::ForgetThisComputer { .. } => {}
@@ -828,6 +915,7 @@ impl Demo {
         let config = self.state.travel.config();
         let mut status = initial_status(self.scenario, config.limits);
         status.firmware = Some(FirmwareVersion(self.firmware));
+        status.ports = ports(self.t(), &status, 0.0);
         // In the travel scenario the user's own setup was saved when travel
         // mode first applied its limits.
         let saved = (self.scenario == Scenario::Travel).then(|| SavedProfile {
@@ -849,6 +937,11 @@ impl Demo {
             this_computer,
             detector: Detector::new(detect, this_computer),
             run: None,
+            scores: None,
+            switch: None,
+            switch_shown: None,
+            offer: SwitchOffer::None,
+            laptop_off_since: None,
         });
         self.charger(ChargerEvent::Progress("Connecting…".into()));
         self.charger(ChargerEvent::Connected {
@@ -862,11 +955,94 @@ impl Demo {
         self.tick();
     }
 
-    /// Run the load test, as Check Again does.
+    /// Check which port is this computer's, as Check Again does.
     fn check(&mut self) {
         if let Some(s) = self.session.as_mut() {
-            let a = s.detector.check_now(&DEMO_POWER, Instant::now());
+            let now = Instant::now();
+            let power = s.power(now);
+            let a = s.detector.check_now(&s.status, &power, now);
             self.apply(a, 1);
+        }
+    }
+
+    /// Move the switch test on (every [`FAST_TICK`] while it runs).
+    fn tick_switch(&mut self) {
+        let now = Instant::now();
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let power = s.power(now);
+        let Some(r) = s.switch.as_mut().filter(|r| r.active()) else {
+            return;
+        };
+        let step = r.tick(now, &s.status, &power);
+        self.switch_step(step);
+    }
+
+    /// Carry out a switch test step on the fake charger, as the real
+    /// session does over Bluetooth.
+    fn switch_step(&mut self, step: Option<switch_test::Step>) {
+        let now = Instant::now();
+        let t = self.t();
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let mut events = Vec::new();
+        let mut ended = false;
+        match step {
+            Some(switch_test::Step::Write { port, on }) => {
+                if let Some(p) = prime_proto::settings::Port::new(port) {
+                    apply(&mut s.status, &Write::PortSwitch { port: p, on });
+                }
+                // The fake charger reports the switch and the port's power
+                // at once.
+                let mut report = Status::default();
+                report.controls[port] = s.status.controls[port];
+                if let Some(r) = s.switch.as_mut() {
+                    r.observe(now, &report);
+                }
+                s.status.ports = ports(t, &s.status, 0.0);
+                events.push(ChargerEvent::Status(Box::new(s.status.clone())));
+            }
+            Some(switch_test::Step::Ended) => ended = true,
+            None => {}
+        }
+        if let Some(v) = s.switch.as_ref().map(|r| r.view(now)) {
+            if s.switch_shown != Some(v) {
+                s.switch_shown = Some(v);
+                events.push(ChargerEvent::SwitchTest(v));
+            }
+        }
+        let action = match s.switch_shown.filter(|_| ended) {
+            Some(v) => {
+                let power = s.power(now);
+                Some(
+                    s.detector
+                        .on_switch_result(&v, &s.status, &power, unix_now()),
+                )
+            }
+            None => None,
+        };
+        for e in events {
+            self.charger(e);
+        }
+        if let Some(a) = action {
+            self.apply(a, 1);
+        }
+    }
+
+    /// Offer the switch test while no port is labelled, as the real
+    /// session does.
+    fn update_offer(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let power = s.power(Instant::now());
+        let plan = switch_test::plan(&s.status, &power, true, s.scores.as_ref());
+        let offer = crate::this_computer::switch_offer(s.detector.shown(), s.switching(), plan);
+        if offer != s.offer {
+            s.offer = offer;
+            self.charger(ChargerEvent::SwitchOffer(offer));
         }
     }
 
@@ -895,10 +1071,19 @@ impl Demo {
                 events.push(ChargerEvent::ThisComputer(Placement::Checking));
                 s.run = Some(run);
             }
+            Action::Switch { order, auto } => {
+                let run = switch_test::Run::new(order, auto, now);
+                let v = run.view(now);
+                s.switch = Some(run);
+                s.switch_shown = Some(v);
+                events.push(ChargerEvent::SwitchTest(v));
+                events.push(ChargerEvent::ThisComputer(Placement::Switching));
+            }
         }
         for e in events {
             self.charger(e);
         }
+        self.update_offer();
         self.step_travel();
     }
 
@@ -959,6 +1144,9 @@ impl Demo {
         if let Some(r) = s.run.as_ref().filter(|r| r.active() || finished.is_some()) {
             events.push(ChargerEvent::LoadTest(Box::new(r.view(now))));
         }
+        if let Some((_, scores, _)) = finished {
+            s.scores = Some(scores);
+        }
         let action = finished
             .map(|(o, scores, next)| (s.detector.on_result(o, &scores, now, unix_now()), next));
         self.send_status();
@@ -975,6 +1163,10 @@ impl Demo {
         let Some(s) = self.session.as_mut() else {
             return;
         };
+        // Travel mode waits while the switch test owns the port switches.
+        if s.switching() {
+            return;
+        }
         let laptop = s.this_computer.map(|t| t.port);
         let mut events = Vec::new();
         match s.travel.step(&s.status, laptop, Instant::now()) {
@@ -1062,6 +1254,50 @@ mod tests {
         assert!(scores[LAPTOP].percent() >= 90, "{:?}", scores[LAPTOP]);
         assert!(scores[1].percent() < 20, "{:?}", scores[1]);
         assert!(scores[2].idle);
+    }
+
+    /// The `detect` scenario: the laptop alone on C1, so the switch test
+    /// runs on its own, and the simulated laptop going onto battery
+    /// confirms C1.
+    #[test]
+    fn detect_scenario_confirms_c1() {
+        let mut st = initial_status(Scenario::Detect, TravelLimits::default());
+        st.ports = ports(0.0, &st, 0.0);
+        let plan = switch_test::plan(&st, &demo_power(true), true, None);
+        let switch_test::Plan::Auto(order) = plan else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(order.ports(), &[LAPTOP]);
+        let t0 = Instant::now();
+        let mut r = switch_test::Run::new(order, true, t0);
+        let mut off_since: Option<Instant> = None;
+        for i in 0..100u32 {
+            let now = t0 + FAST_TICK * i;
+            let dropped = off_since.is_some_and(|t| now.duration_since(t) >= LAPTOP_DROP);
+            match r.tick(now, &st, &demo_power(!dropped)) {
+                Some(switch_test::Step::Write { port, on }) => {
+                    let p = prime_proto::settings::Port::new(port).unwrap();
+                    apply(&mut st, &Write::PortSwitch { port: p, on });
+                    st.ports = ports(0.0, &st, 0.0);
+                    let mut report = Status::default();
+                    report.controls[port] = st.controls[port];
+                    r.observe(now, &report);
+                    off_since = (!on).then_some(now);
+                }
+                Some(switch_test::Step::Ended) => break,
+                None => {}
+            }
+        }
+        let v = r.view(t0);
+        assert_eq!(v.matched(), Some(LAPTOP), "{v:?}");
+        assert!(st.controls[LAPTOP].unwrap().on, "back on");
+        // The desk scenario has a phone on C2 too: ask first.
+        let mut desk = initial_status(Scenario::Desk, TravelLimits::default());
+        desk.ports = ports(0.0, &desk, 0.0);
+        assert!(matches!(
+            switch_test::plan(&desk, &demo_power(true), true, None),
+            switch_test::Plan::Ask(_)
+        ));
     }
 
     #[test]

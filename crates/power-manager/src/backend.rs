@@ -3,18 +3,19 @@
 //! touches GTK.
 
 use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
-use crate::load_test::{self, Load, Run, RunView, Step};
+use crate::load_test::{self, Load, PortScore, Run, RunView, Step};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
 };
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort, TravelCharger};
+use crate::switch_test::{self, Offer, SwitchView, RESTORE_ATTEMPTS};
 use crate::this_computer::{self, Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
 use crate::update::{self, FirmwareEvent, Op, OpEvent, Readiness};
 use anker_cloud::{AnkerClient, ClientInfo, OtaCheckParams, OtaUpdate, Region};
 use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
-use prime_proto::a2687::Status;
+use prime_proto::a2687::{Status, PORT_COUNT};
 use prime_proto::frame::FUNCTION_TELEMETRY;
 use prime_proto::models::{Model, SupportLevel};
 use prime_proto::opcodes::{
@@ -24,7 +25,7 @@ use prime_proto::opcodes::{
 use prime_proto::ota::{self, OtaConfig, Transfer};
 use prime_proto::requests::{self, StatusBody};
 use prime_proto::screensaver::{self, Current, Picture, Upload, UploadConfig, UploadError};
-use prime_proto::settings::{CustomPower, Write};
+use prime_proto::settings::{CustomPower, Port, Write};
 use prime_update::firmware::{self, ChargerFacts, Policy};
 use prime_update::{drive, status as readback};
 use std::collections::BTreeMap;
@@ -226,9 +227,13 @@ pub enum Cmd {
     ForgetThisComputer {
         key: String,
     },
-    /// Run the "this computer" load test now.
+    /// Check which port is this computer's now: the switch test with one
+    /// port supplying power, else the load test.
     CheckThisComputer,
-    /// Stop the running load test.
+    /// Run the switch test now, on every port supplying power in turn
+    /// ("Find This Computer's Port").
+    FindThisComputer,
+    /// Stop the running load test or switch test.
     CancelDetection,
     /// The window was hidden (closed while running in the background) or
     /// shown again. While hidden, a charger session stays open only until
@@ -352,6 +357,11 @@ pub enum ChargerEvent {
     /// The "this computer" load test: sent when it starts, with every
     /// reading and step during it, and when it finishes or is cancelled.
     LoadTest(Box<RunView>),
+    /// The switch test: sent when it starts, at each step, and when it
+    /// ends.
+    SwitchTest(SwitchView),
+    /// What the switch test offers while no port is labelled.
+    SwitchOffer(Offer),
     /// Where travel mode stands on this charger.
     Travel(TravelView),
     /// Travel mode ended and the user's own setup is back (described).
@@ -394,9 +404,11 @@ fn now_secs() -> u32 {
 enum SessCmd {
     Write(Write),
     Detect(bool),
-    /// Run the load test now.
+    /// Check which port is this computer's now.
     Check,
-    /// Stop the load test.
+    /// Run the switch test on every port supplying power.
+    Find,
+    /// Stop the load test or the switch test.
     Cancel,
     Travel(TravelConfig),
     /// The window is hidden: end the session once travel mode is settled.
@@ -843,6 +855,11 @@ impl Backend {
             Cmd::CheckThisComputer => {
                 if let Some(r) = self.open_session() {
                     let _ = r.tx.send(SessCmd::Check);
+                }
+            }
+            Cmd::FindThisComputer => {
+                if let Some(r) = self.open_session() {
+                    let _ = r.tx.send(SessCmd::Find);
                 }
             }
             Cmd::CancelDetection => {
@@ -1857,7 +1874,18 @@ struct Detection {
     run: Option<Run>,
     /// The processor load while a step is on; dropping it stops it.
     load: Option<Load>,
-    /// This computer's power source, read with every status.
+    /// The switch test under way (or the last one).
+    switch: Option<switch_test::Run>,
+    /// The switch test as last sent to the window.
+    switch_shown: Option<SwitchView>,
+    /// The last load test's scores, to order the switch test's ports.
+    scores: Option<[PortScore; PORT_COUNT]>,
+    /// The switch test's offer as last sent to the window.
+    offer: Offer,
+    /// The charger's status, merged.
+    status: Status,
+    /// This computer's power source, read with every status (and every
+    /// tick while a switch test runs).
     power: PowerState,
     /// The port last shown as this computer's (kept while a new test runs).
     port: Option<usize>,
@@ -1866,32 +1894,51 @@ struct Detection {
 /// Where this computer's power supplies are described.
 const POWER_SUPPLY: &str = "/sys/class/power_supply";
 
+/// The write switching `port` on or off.
+fn port_switch(port: usize, on: bool) -> Option<Write> {
+    Port::new(port).map(|port| Write::PortSwitch { port, on })
+}
+
 impl Detection {
-    fn new(setup: DetectSetup, key: String) -> Self {
+    /// `can_write`: the app writes to this charger (the switch test needs
+    /// to).
+    fn new(setup: DetectSetup, key: String, can_write: bool) -> Self {
         let cached = setup.cache.get(&key).map(|c| ThisComputer {
             port: c.port,
             percent: c.percent,
             steps_risen: c.steps_risen,
             checked_at: c.checked_at,
+            confirmed: c.switch_confirmed,
         });
+        let mut detector = Detector::new(setup.enabled, cached);
+        detector.set_can_write(can_write);
         Detection {
-            detector: Detector::new(setup.enabled, cached),
+            detector,
             key,
             cmd: setup.cmd,
             run: None,
             load: None,
+            switch: None,
+            switch_shown: None,
+            scores: None,
+            offer: Offer::None,
+            status: Status::default(),
             power: PowerState::default(),
             port: None,
         }
     }
 
-    /// `attempt`: the attempt number a test started now would have.
+    fn read_power(&mut self) {
+        self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
+    }
+
+    /// `attempt`: the attempt number a load test started now would have.
     fn apply(&mut self, a: Action, attempt: u8, send: &impl Fn(ChargerEvent)) {
         let now = std::time::Instant::now();
         match a {
             Action::Nothing => {}
             Action::Show(p) => {
-                // Anything else shown ends a test still running.
+                // Anything else shown ends a load test still running.
                 self.load = None;
                 if let Some(r) = self.run.as_mut() {
                     if r.cancel(now) {
@@ -1908,6 +1955,7 @@ impl Detection {
                                 percent: t.percent,
                                 steps_risen: t.steps_risen,
                                 checked_at: t.checked_at,
+                                switch_confirmed: t.confirmed,
                             },
                         });
                     }
@@ -1926,12 +1974,67 @@ impl Detection {
                 self.run = Some(run);
                 send(ChargerEvent::ThisComputer(Placement::Checking));
             }
+            Action::Switch { order, auto } => {
+                self.switch = Some(switch_test::Run::new(order, auto, now));
+                self.send_switch(now, send);
+                send(ChargerEvent::ThisComputer(Placement::Switching));
+            }
+        }
+        self.update_offer(send);
+    }
+
+    /// Send the switch test's view if it changed.
+    fn send_switch(&mut self, now: std::time::Instant, send: &impl Fn(ChargerEvent)) {
+        if let Some(v) = self.switch.as_ref().map(|r| r.view(now)) {
+            if self.switch_shown != Some(v) {
+                self.switch_shown = Some(v);
+                send(ChargerEvent::SwitchTest(v));
+            }
         }
     }
 
-    fn on_status(&mut self, status: &Status, send: &impl Fn(ChargerEvent)) {
+    /// Offer the switch test (or say why it can't run) while no port is
+    /// labelled.
+    fn update_offer(&mut self, send: &impl Fn(ChargerEvent)) {
+        let plan = switch_test::plan(
+            &self.status,
+            &self.power,
+            self.detector.can_write(),
+            self.scores.as_ref(),
+        );
+        let offer = this_computer::switch_offer(self.detector.shown(), self.switching(), plan);
+        if offer != self.offer {
+            self.offer = offer;
+            send(ChargerEvent::SwitchOffer(offer));
+        }
+    }
+
+    /// A switch test runs (a port may be off, or about to be).
+    fn switching(&self) -> bool {
+        self.switch.as_ref().is_some_and(|r| r.active())
+    }
+
+    /// A port the switch test switched off and hasn't confirmed back on.
+    fn port_off(&self) -> Option<usize> {
+        self.switch.as_ref().and_then(|r| r.port_off())
+    }
+
+    /// Read this computer's power every [`switch_test::SAMPLE`].
+    fn watching(&self) -> bool {
+        self.switch.as_ref().is_some_and(|r| r.watching())
+    }
+
+    /// A status arrived: `new` as it came, `status` merged.
+    fn on_status(&mut self, new: &Status, status: &Status, send: &impl Fn(ChargerEvent)) {
         let now = std::time::Instant::now();
-        self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
+        self.status = status.clone();
+        if let Some(r) = self.switch.as_mut() {
+            r.observe(now, new);
+        }
+        if !new.ports.iter().any(Option::is_some) {
+            return;
+        }
+        self.read_power();
         if let Some(r) = self.run.as_mut().filter(|r| r.active()) {
             r.push(now, load_test::sample(status));
             send(ChargerEvent::LoadTest(Box::new(r.view(now))));
@@ -1940,8 +2043,15 @@ impl Detection {
         self.apply(a, 1, send);
     }
 
-    /// Move the load test on: steps on and off, and the result.
-    fn tick(&mut self, send: &impl Fn(ChargerEvent)) {
+    /// Move the load test and the switch test on. `hold`: travel mode is
+    /// writing, so no port is switched off yet. Returns a port switch write
+    /// to send.
+    fn tick(&mut self, hold: bool, send: &impl Fn(ChargerEvent)) -> Option<Write> {
+        self.tick_load(send);
+        self.tick_switch(hold, send)
+    }
+
+    fn tick_load(&mut self, send: &impl Fn(ChargerEvent)) {
         let Some(run) = self.run.as_mut() else {
             return;
         };
@@ -1957,6 +2067,7 @@ impl Detection {
             Some(Step::Finished(outcome)) => {
                 self.load = None;
                 let scores = run.scores();
+                self.scores = Some(scores);
                 let next = run.attempt() + 1;
                 let a = self
                     .detector
@@ -1966,31 +2077,126 @@ impl Detection {
         }
     }
 
-    /// The user asked for a test now.
+    fn tick_switch(&mut self, hold: bool, send: &impl Fn(ChargerEvent)) -> Option<Write> {
+        if !self.switching() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        self.read_power();
+        let r = self.switch.as_mut()?;
+        if hold {
+            r.hold(now);
+        }
+        let step = r.tick(now, &self.status, &self.power);
+        self.send_switch(now, send);
+        match step? {
+            switch_test::Step::Write { port, on } => port_switch(port, on),
+            switch_test::Step::Ended => {
+                self.switch_ended(send);
+                None
+            }
+        }
+    }
+
+    fn switch_ended(&mut self, send: &impl Fn(ChargerEvent)) {
+        let now = std::time::Instant::now();
+        self.send_switch(now, send);
+        let Some(v) = self.switch.as_ref().map(|r| r.view(now)) else {
+            return;
+        };
+        let a =
+            self.detector
+                .on_switch_result(&v, &self.status, &self.power, u64::from(now_secs()));
+        self.apply(a, 1, send);
+    }
+
+    /// Every write switching the port back on failed to send.
+    fn restore_failed(&mut self, send: &impl Fn(ChargerEvent)) {
+        if let Some(r) = self.switch.as_mut() {
+            r.restore_failed();
+            self.switch_ended(send);
+        }
+    }
+
+    /// The user asked for a check now.
     fn check(&mut self, send: &impl Fn(ChargerEvent)) {
-        self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
+        self.read_power();
         let a = self
             .detector
-            .check_now(&self.power, std::time::Instant::now());
+            .check_now(&self.status, &self.power, std::time::Instant::now());
         self.apply(a, 1, send);
     }
 
-    /// The user cancelled the test: the load stops at once.
-    fn cancel(&mut self, send: &impl Fn(ChargerEvent)) {
+    /// The user asked for the switch test.
+    fn find(&mut self, send: &impl Fn(ChargerEvent)) {
+        self.read_power();
+        let plan = switch_test::plan(
+            &self.status,
+            &self.power,
+            self.detector.can_write(),
+            self.scores.as_ref(),
+        );
+        let a = self.detector.find_now(plan, std::time::Instant::now());
+        self.apply(a, 1, send);
+    }
+
+    /// The user cancelled: the load stops at once, and a port the switch
+    /// test switched off goes back on (the write returned).
+    fn cancel(&mut self, send: &impl Fn(ChargerEvent)) -> Option<Write> {
         self.load = None;
+        if self.switching() {
+            let now = std::time::Instant::now();
+            let step = self.switch.as_mut()?.cancel(now);
+            self.send_switch(now, send);
+            return match step? {
+                switch_test::Step::Write { port, on } => port_switch(port, on),
+                switch_test::Step::Ended => {
+                    self.switch_ended(send);
+                    None
+                }
+            };
+        }
         let a = self.detector.on_cancel();
         self.apply(a, 1, send);
+        None
     }
 
-    fn set_enabled(&mut self, on: bool, send: &impl Fn(ChargerEvent)) {
+    /// Detection switched on or off; off cancels a switch test (the write
+    /// switching its port back on is returned).
+    fn set_enabled(&mut self, on: bool, send: &impl Fn(ChargerEvent)) -> Option<Write> {
+        let w = if on { None } else { self.cancel(send) };
         let a = self.detector.set_enabled(on);
         self.apply(a, 1, send);
+        w
     }
 
     /// No test starts while the window is hidden.
     fn set_visible(&mut self, visible: bool) {
         self.detector.set_visible(visible);
     }
+}
+
+/// Send a port switch write for the switch test. Switching a port back on
+/// is tried [`RESTORE_ATTEMPTS`] times before giving up.
+async fn send_port_switch(
+    s: &Session,
+    support: SupportLevel,
+    w: &Write,
+    written: &mut BTreeMap<u16, Option<&'static str>>,
+) -> Result<(), prime_ble::Error> {
+    let tries = if matches!(w, Write::PortSwitch { on: true, .. }) {
+        RESTORE_ATTEMPTS
+    } else {
+        1
+    };
+    let mut r = Ok(());
+    for _ in 0..tries {
+        r = send_write(s, support, w, written).await;
+        if r.is_ok() {
+            break;
+        }
+    }
+    r
 }
 
 /// How often status is read back while a travel-mode write is unconfirmed.
@@ -2046,7 +2252,8 @@ async fn run_session(
         .serial
         .clone()
         .unwrap_or_else(|| link.addr.to_string());
-    let mut detection = Detection::new(setup, key.clone());
+    let can_write = link.support == SupportLevel::Supported;
+    let mut detection = Detection::new(setup, key.clone(), can_write);
     let saved = store::load_saved_profiles(&travel_setup.dir).remove(&key);
     let mut travel = Controller::new(travel_setup.config, saved);
     let mut travel_shown: Option<TravelView> = None;
@@ -2061,30 +2268,60 @@ async fn run_session(
         let mut written: BTreeMap<u16, Option<&'static str>> = BTreeMap::new();
         // Since when the window has been hidden, if it is.
         let mut hidden_since: Option<Instant> = None;
+        // Send the switch test's port switch write, if any. If switching a
+        // port back on fails every time, the window is told the port is off
+        // before the session ends.
+        macro_rules! switch_write {
+            ($w:expr) => {
+                if let Some(w) = $w {
+                    if let Err(e) = send_port_switch(&s, link.support, &w, &mut written).await {
+                        if matches!(w, Write::PortSwitch { on: true, .. }) {
+                            detection.restore_failed(&send);
+                        }
+                        return Err(e);
+                    }
+                }
+            };
+        }
         loop {
             loop {
                 match rx.try_recv() {
+                    // The switch test owns the port switches while it runs.
+                    Ok(SessCmd::Write(Write::PortSwitch { .. })) if detection.switching() => {}
                     Ok(SessCmd::Write(w)) => {
                         send_write(&s, link.support, &w, &mut written).await?;
                     }
-                    Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
+                    Ok(SessCmd::Detect(on)) => switch_write!(detection.set_enabled(on, &send)),
                     Ok(SessCmd::Check) => detection.check(&send),
-                    Ok(SessCmd::Cancel) => detection.cancel(&send),
+                    Ok(SessCmd::Find) => detection.find(&send),
+                    Ok(SessCmd::Cancel) => switch_write!(detection.cancel(&send)),
                     Ok(SessCmd::Travel(c)) => travel.set_config(c),
                     Ok(SessCmd::Hidden(h)) => {
                         hidden_since = h.then(Instant::now);
                         detection.set_visible(!h);
                     }
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                        return Ok(EndReason::Closed)
+                        // Never leave a port the switch test switched off.
+                        if let Some(p) = detection.port_off() {
+                            switch_write!(port_switch(p, true));
+                        }
+                        return Ok(EndReason::Closed);
                     }
                     Err(mpsc::error::TryRecvError::Empty) => break,
                 }
             }
-            detection.tick(&send);
+            // No port is switched off while travel mode writes, and travel
+            // mode waits while the switch test runs.
+            let travel_busy = !travel.phase().settled();
+            switch_write!(detection.tick(travel_busy, &send));
 
             // Travel mode: at most one write at a time, confirmed from status.
-            match travel.step(&status, detection.port, std::time::Instant::now()) {
+            let step = if detection.switching() {
+                None
+            } else {
+                travel.step(&status, detection.port, std::time::Instant::now())
+            };
+            match step {
                 Some(travel::Action::Write(w)) => {
                     send_write(&s, link.support, &w, &mut written).await?;
                     last_readback = Instant::now();
@@ -2109,7 +2346,7 @@ async fn run_session(
             // With the window hidden, stay connected only while travel mode
             // still has something to write or confirm.
             if let Some(since) = hidden_since {
-                if travel.phase().settled() {
+                if travel.phase().settled() && !detection.switching() {
                     return Ok(EndReason::Closed);
                 }
                 if since.elapsed() > BACKGROUND_LIMIT {
@@ -2136,7 +2373,14 @@ async fn run_session(
                 .await?;
             }
 
-            match s.recv(Duration::from_millis(250)).await? {
+            // While a port is off, this computer's power is read every
+            // 200 ms.
+            let wait = if detection.watching() {
+                switch_test::SAMPLE
+            } else {
+                Duration::from_millis(250)
+            };
+            match s.recv(wait).await? {
                 Some(i) => {
                     last_rx = Instant::now();
                     let acked = i
@@ -2163,9 +2407,7 @@ async fn run_session(
                     if let Some(st) = i.a2687_status() {
                         status.merge(&st);
                         send(ChargerEvent::Status(Box::new(status.clone())));
-                        if st.ports.iter().any(Option::is_some) {
-                            detection.on_status(&status, &send);
-                        }
+                        detection.on_status(&st, &status, &send);
                     }
                 }
                 None => {

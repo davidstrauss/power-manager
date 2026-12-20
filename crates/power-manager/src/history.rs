@@ -564,6 +564,7 @@ mod tests {
             percent: 95,
             steps_risen: 3,
             checked_at: 0,
+            confirmed: false,
         }));
         assert_eq!(
             s.text(&labels),
@@ -639,6 +640,7 @@ mod tests {
             percent: 85,
             steps_risen: 3,
             checked_at: 0,
+            confirmed: false,
         }));
         assert_eq!(l[1], "C2 (This Computer)");
     }

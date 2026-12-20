@@ -16,6 +16,7 @@ use crate::model::{
     NearbyCharger, SettingSync, Source, StartPage, Syncs, ThisComputer, SETTING_GRACE,
 };
 use crate::store::{AccountSummary, AppState};
+use crate::switch_test::{Offer, SwitchView};
 use crate::this_computer::{self, Placement};
 use crate::travel::{self, Phase, TravelConfig, TravelLimits, TravelView};
 use crate::update::Op;
@@ -187,9 +188,17 @@ mod imp {
         #[template_child]
         pub test_spinner: TemplateChild<adw::Spinner>,
         #[template_child]
+        pub test_result_icon: TemplateChild<gtk::Image>,
+        #[template_child]
         pub test_details: TemplateChild<adw::ExpanderRow>,
         #[template_child]
         pub test_chart: TemplateChild<LoadTestChart>,
+        #[template_child]
+        pub test_chart_row: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub switch_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub switch_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub test_off_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -345,6 +354,15 @@ mod imp {
         pub test_rows: RefCell<Vec<(adw::ActionRow, gtk::Image)>>,
         /// Folds the load test's details away a while after the result.
         pub test_collapse: RefCell<Option<glib::SourceId>>,
+        /// The switch test as last reported.
+        pub switch_view: Cell<Option<SwitchView>>,
+        /// The status row shows the switch test (else the load test).
+        pub showing_switch: Cell<bool>,
+        /// What the switch test offers while no port is labelled.
+        pub switch_offer: Cell<Offer>,
+        /// A port the switch test left switched off, until the charger
+        /// reports it on again.
+        pub stuck_port: Cell<Option<usize>>,
         /// Write-then-confirm state of every setting control.
         pub syncs: RefCell<Syncs>,
         pub debounce: RefCell<Option<glib::SourceId>>,
@@ -955,6 +973,15 @@ impl Window {
             }
         });
         let w = self.downgrade();
+        imp.switch_button.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                match w.imp().stuck_port.get() {
+                    Some(p) => w.write_port(p, true),
+                    None => w.send(Cmd::FindThisComputer),
+                }
+            }
+        });
+        let w = self.downgrade();
         imp.test_off_row.connect_activated(move |_| {
             if let Some(w) = w.upgrade() {
                 w.stop_automatic_detection();
@@ -985,9 +1012,207 @@ impl Window {
             id.remove();
         }
         imp.test_view.replace(None);
+        imp.switch_view.set(None);
+        imp.showing_switch.set(false);
         imp.test_banner.set_revealed(false);
         imp.test_group.set_visible(false);
         imp.test_chart.set_view(None);
+        // A port left off keeps its row (and so the group).
+        self.update_switch_row();
+    }
+
+    /// The group's status row, banner and per-port rows from the test
+    /// shown (the switch test or the load test).
+    fn update_test_rows(&self) {
+        let imp = self.imp();
+        let load = imp.test_view.borrow().clone();
+        let switch = imp.switch_view.get().filter(|_| imp.showing_switch.get());
+        let (active, found, banner, headline, detail) = match (&switch, &load) {
+            (Some(s), _) => (
+                s.active(),
+                s.matched().is_some(),
+                s.banner(),
+                s.headline(),
+                s.detail(),
+            ),
+            (None, Some(l)) => (
+                l.active(),
+                l.matched().is_some(),
+                l.banner(),
+                l.headline(),
+                l.detail(),
+            ),
+            (None, None) => return,
+        };
+        imp.test_banner.set_title(&banner);
+        imp.test_banner.set_revealed(active);
+        imp.test_spinner.set_visible(active);
+        self.set_result_icon(!active, found);
+        imp.test_again_button
+            .set_visible(!active && imp.stuck_port.get().is_none());
+        imp.test_dismiss_button.set_visible(!active);
+        imp.test_off_row
+            .set_visible(imp.state.borrow().prefs.detect_this_computer);
+        imp.test_status_row.set_title(&headline);
+        imp.test_status_row.set_subtitle(&detail);
+        imp.test_chart_row.set_visible(load.is_some());
+        for (p, (row, mark)) in imp.test_rows.borrow().iter().enumerate() {
+            let (sub, matched) = match (&switch, &load) {
+                (Some(s), _) => (s.port_text(p), s.matched() == Some(p)),
+                (None, Some(l)) => {
+                    let text = crate::load_test::score_text(p, &l.scores[p]);
+                    // "C1: 96% match, …" → the row is titled C1 already.
+                    let rest = text.split_once(": ").map_or(text.as_str(), |(_, r)| r);
+                    (
+                        rest[..1].to_uppercase() + &rest[1..],
+                        l.matched() == Some(p),
+                    )
+                }
+                (None, None) => continue,
+            };
+            row.set_subtitle(&if matched {
+                format!("This computer · {sub}")
+            } else {
+                sub
+            });
+            mark.set_visible(matched);
+        }
+        self.update_switch_row();
+    }
+
+    /// The status row's icon once a test ended: a check mark for a port
+    /// found, else an information sign.
+    fn set_result_icon(&self, shown: bool, found: bool) {
+        let icon = &*self.imp().test_result_icon;
+        icon.set_visible(shown);
+        icon.set_icon_name(Some(if found {
+            "object-select-symbolic"
+        } else {
+            "dialog-information-symbolic"
+        }));
+        if found {
+            icon.add_css_class("success");
+        } else {
+            icon.remove_css_class("success");
+        }
+    }
+
+    /// The switch test started, moved on, or ended.
+    fn switch_test_event(&self, v: SwitchView) {
+        let imp = self.imp();
+        let before = imp.switch_view.replace(Some(v));
+        let started = before.is_none_or(|b| !b.active()) && v.active();
+        let ended = before.is_some_and(|b| b.active()) && !v.active();
+        if started {
+            if let Some(id) = imp.test_collapse.take() {
+                id.remove();
+            }
+            imp.showing_switch.set(true);
+            imp.test_group.set_visible(true);
+            imp.test_details.set_expanded(false);
+            super::announce(
+                self,
+                &v.announcement(),
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+        }
+        if let Some(p) = v.stuck() {
+            imp.stuck_port.set(Some(p));
+        }
+        self.update_test_rows();
+        self.update_switch_row();
+        if ended {
+            super::announce(
+                self,
+                &v.announcement(),
+                gtk::AccessibleAnnouncementPriority::High,
+            );
+            if v.stuck().is_some() {
+                imp.switch_button.grab_focus();
+            } else if v.stage == crate::switch_test::Stage::Cancelled {
+                imp.test_status_row.grab_focus();
+            }
+        }
+        // Port switches wait while the switch test owns them.
+        self.update_charger_page();
+    }
+
+    /// The switch-test row: a port left off and its "Turn Back On", the
+    /// offer to find this computer's port, or why the switch test can't
+    /// run.
+    fn update_switch_row(&self) {
+        let imp = self.imp();
+        let row = &*imp.switch_row;
+        let button = &*imp.switch_button;
+        let switching = imp.switch_view.get().is_some_and(|v| v.active());
+        // The status row only once a test has something to say.
+        imp.test_status_row
+            .set_visible(imp.test_view.borrow().is_some() || imp.switch_view.get().is_some());
+        if let Some(p) = imp.stuck_port.get() {
+            let name = PORT_NAMES[p];
+            row.set_title(&format!("{name} Is Still Off"));
+            row.set_subtitle(&format!(
+                "The switch test couldn't switch it back on. Devices on {name} get no power \
+                 until it is on."
+            ));
+            button.set_label(&format!("_Turn {name} Back On"));
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Turn {name} back on"
+            ))]);
+            button.set_visible(true);
+            button.set_sensitive(imp.conn.borrow().as_ref().is_some_and(|c| c.is_live()));
+            row.set_visible(true);
+            imp.test_group.set_visible(true);
+            return;
+        }
+        match imp.switch_offer.get() {
+            Offer::Find(order) if !switching => {
+                row.set_title("Find This Computer's Port");
+                row.set_subtitle(&if order.len() == 1 {
+                    format!(
+                        "Switches {} off for about a second to see whether this laptop goes \
+                         onto battery.",
+                        order.names()
+                    )
+                } else {
+                    format!(
+                        "Switches {} off in turn, each for about a second, until this laptop \
+                         goes onto battery. Their devices pause charging briefly.",
+                        order.names()
+                    )
+                });
+                button.set_label("_Find");
+                button.update_property(&[gtk::accessible::Property::Label(
+                    "Find this computer's port",
+                )]);
+                button.set_visible(true);
+                button.set_sensitive(true);
+                row.set_visible(true);
+            }
+            Offer::Unavailable(r) if !switching => {
+                row.set_title("Switch Test Unavailable");
+                row.set_subtitle(&r.text());
+                button.set_visible(false);
+                row.set_visible(true);
+            }
+            _ => row.set_visible(false),
+        }
+    }
+
+    /// What the switch test offers changed.
+    fn switch_offer_event(&self, o: Offer) {
+        let imp = self.imp();
+        imp.switch_offer.set(o);
+        // The offer to find the port shows the group; a reason only joins a
+        // test's result.
+        if matches!(o, Offer::Find(_)) {
+            imp.test_group.set_visible(true);
+            if imp.test_view.borrow().is_none() && imp.switch_view.get().is_none() {
+                imp.test_dismiss_button.set_visible(true);
+                imp.test_chart_row.set_visible(false);
+            }
+        }
+        self.update_switch_row();
     }
 
     /// The load test started, moved on, or ended.
@@ -1005,6 +1230,7 @@ impl Window {
             if let Some(id) = imp.test_collapse.take() {
                 id.remove();
             }
+            imp.showing_switch.set(false);
             imp.test_group.set_visible(true);
             imp.test_details.set_expanded(true);
             if v.attempt == 1 {
@@ -1015,29 +1241,11 @@ impl Window {
                 );
             }
         }
-        imp.test_banner.set_title(&v.banner());
-        imp.test_banner.set_revealed(v.active());
-        imp.test_spinner.set_visible(v.active());
-        imp.test_again_button.set_visible(!v.active());
-        imp.test_dismiss_button.set_visible(!v.active());
-        imp.test_off_row
-            .set_visible(imp.state.borrow().prefs.detect_this_computer);
-        imp.test_status_row.set_title(&v.headline());
-        imp.test_status_row.set_subtitle(&v.detail());
         imp.test_chart.set_view(Some(v.clone()));
         imp.test_chart
             .update_property(&[gtk::accessible::Property::Description(&v.description())]);
-        let matched = v.matched();
-        for (p, (row, mark)) in imp.test_rows.borrow().iter().enumerate() {
-            let text = crate::load_test::score_text(p, &v.scores[p]);
-            // "C1: 96% match, …" → the row is titled C1 already.
-            let rest = text.split_once(": ").map_or(text.as_str(), |(_, r)| r);
-            let mut sub = rest[..1].to_uppercase() + &rest[1..];
-            if matched == Some(p) {
-                sub = format!("This computer · {sub}");
-            }
-            row.set_subtitle(&sub);
-            mark.set_visible(matched == Some(p));
+        if !imp.showing_switch.get() {
+            self.update_test_rows();
         }
 
         if ended {
@@ -1522,6 +1730,8 @@ impl Window {
         imp.identity.set(Some(e.identity()));
         imp.this_computer.set(None);
         imp.placement.set(Placement::Unknown);
+        imp.stuck_port.set(None);
+        imp.switch_offer.set(Offer::None);
         imp.was_live.set(false);
         self.select_history(e.mac.as_deref());
         imp.current.replace(Some(e));
@@ -1672,7 +1882,7 @@ impl Window {
             ChargerEvent::ThisComputer(p) => {
                 imp.placement.set(p);
                 // While a new test runs, the port found before stays.
-                if p != Placement::Checking {
+                if !p.testing() {
                     imp.this_computer.set(p.port());
                 }
                 imp.history_chart
@@ -1681,6 +1891,8 @@ impl Window {
                 self.show_status();
             }
             ChargerEvent::LoadTest(v) => self.load_test_event(*v),
+            ChargerEvent::SwitchTest(v) => self.switch_test_event(v),
+            ChargerEvent::SwitchOffer(o) => self.switch_offer_event(o),
             ChargerEvent::Travel(v) => self.travel_event(v),
             ChargerEvent::TravelRestored(what) => self.toast(&format!(
                 "Travel mode ended. Your own setup is back: {what}"
@@ -1692,6 +1904,17 @@ impl Window {
                 }
             }
             ChargerEvent::Ended(r) => {
+                // The connection ended with a port the switch test switched
+                // off not confirmed back on: say so until it is on again.
+                if let Some(p) = imp.switch_view.get().and_then(|v| v.port_off()) {
+                    if imp.stuck_port.get().is_none() {
+                        imp.stuck_port.set(Some(p));
+                        self.toast(&format!(
+                            "{} may still be off. Reconnect to turn it back on.",
+                            PORT_NAMES[p]
+                        ));
+                    }
+                }
                 let closed = r == EndReason::Closed;
                 self.set_conn(ConnInput::Ended(r));
                 if !closed {
@@ -1737,8 +1960,10 @@ impl Window {
         imp.travel_budget_row.set_sensitive(imp.op.get().is_none());
         self.set_action_enabled(
             "check-this-computer",
-            live && imp.placement.get() != Placement::Checking,
+            live && !imp.placement.get().testing(),
         );
+        let switching = imp.switch_view.get().is_some_and(|v| v.active());
+        imp.switch_button.set_sensitive(live && !switching);
         self.update_firmware();
         self.update_picture();
         let st = imp.status.borrow().clone().unwrap_or_default();
@@ -1763,7 +1988,9 @@ impl Window {
             .iter()
             .zip(st.controls.iter())
         {
-            g.output_row().set_sensitive(live && c.is_some());
+            // The switch test owns the port switches while it runs.
+            g.output_row()
+                .set_sensitive(live && c.is_some() && !switching);
         }
     }
 
@@ -1775,6 +2002,18 @@ impl Window {
         let p = imp.placement.get();
         imp.this_computer_row
             .set_subtitle(&this_computer::placement_text(&p, now_unix).line());
+        // A port left off is on again once the charger says so.
+        if let Some(sp) = imp.stuck_port.get() {
+            if status.controls[sp].is_some_and(|c| c.on) {
+                imp.stuck_port.set(None);
+                self.toast(&format!("{} is back on", PORT_NAMES[sp]));
+                if imp.test_view.borrow().is_none() && imp.switch_view.get().is_none() {
+                    imp.test_group.set_visible(false);
+                }
+                self.update_test_rows();
+            }
+            self.update_switch_row();
+        }
         imp.total_row.set_subtitle(&v.total);
         imp.total_row
             .get()

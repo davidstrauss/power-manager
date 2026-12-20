@@ -480,16 +480,20 @@ pub struct PortView {
     pub active: bool,
 }
 
-/// The port a load test matched to this computer, with the evidence.
+/// The port a test found to be this computer's, with the evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThisComputer {
     pub port: usize,
-    /// The test's confidence, in percent (at least the label threshold).
+    /// The test's confidence, in percent (at least the label threshold;
+    /// 100 when confirmed).
     pub percent: u8,
-    /// Load steps the port rose with.
+    /// Load steps the port rose with (0 when confirmed).
     pub steps_risen: u8,
     /// When the test ran, in seconds since 1970.
     pub checked_at: u64,
+    /// The switch test confirmed it: this computer went onto battery when
+    /// the port was switched off.
+    pub confirmed: bool,
 }
 
 const DASH: &str = "—";
@@ -1030,6 +1034,7 @@ mod tests {
             percent: 90,
             steps_risen: 3,
             checked_at: 0,
+            confirmed: false,
         });
         assert!(port_off_needs_confirmation(1, false, this));
         assert!(!port_off_needs_confirmation(1, true, this), "on is safe");
@@ -1094,6 +1099,7 @@ mod tests {
                 percent: 96,
                 steps_risen: 3,
                 checked_at: 1000,
+                confirmed: false,
             }),
             1150,
         );

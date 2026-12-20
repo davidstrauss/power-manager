@@ -8,6 +8,7 @@ mod history;
 mod load_test;
 mod model;
 mod store;
+mod switch_test;
 mod this_computer;
 mod travel;
 mod ui;

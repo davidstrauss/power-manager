@@ -212,18 +212,21 @@ pub struct TravelCharger {
     pub model: Option<String>,
 }
 
-/// A remembered "this computer" port for one charger: the load test's
-/// result. Entries from older versions (`{"port", "confirmed"}`) load with
-/// no confidence, so they are not trusted and the port is tested again.
+/// A remembered "this computer" port for one charger: a test's result.
+/// Entries from older versions (`{"port", "confirmed"}`) load with no
+/// confidence, so they are not trusted and the port is tested again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CachedPort {
     pub port: usize,
-    /// The test's confidence, in percent.
+    /// The test's confidence, in percent (100 from the switch test).
     pub percent: u8,
     pub steps_risen: u8,
     /// When the test ran, in seconds since 1970.
     pub checked_at: u64,
+    /// The switch test confirmed it. (Not `confirmed`: older versions used
+    /// that name for a guess.)
+    pub switch_confirmed: bool,
 }
 
 /// Travel mode's switch and amounts. It stays on across restarts, so a
@@ -431,6 +434,7 @@ mod tests {
                 percent: 93,
                 steps_risen: 3,
                 checked_at: 1_700_000_000,
+                switch_confirmed: false,
             },
         );
         s.prefs.detect_this_computer = false;
