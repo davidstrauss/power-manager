@@ -8,6 +8,7 @@
 
 use crate::config::{APP_ID, CONFIG_DIR_NAME};
 use crate::model::PairedCharger;
+use crate::travel::{SavedProfile, TravelConfig, TravelLimits};
 use anker_cloud::{ClientInfo, Credentials, Region};
 use prime_proto::account::{self, GuestIdSource, GuestIdStore};
 use serde::{Deserialize, Serialize};
@@ -202,6 +203,24 @@ pub struct CachedPort {
     pub confirmed: bool,
 }
 
+/// Travel mode's switch and amounts. It stays on across restarts, so a
+/// charger keeps its limits for the whole flight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelPrefs {
+    pub enabled: bool,
+    pub limits: TravelLimits,
+}
+
+impl TravelPrefs {
+    pub fn config(&self) -> TravelConfig {
+        TravelConfig {
+            enabled: self.enabled,
+            limits: self.limits.normalized(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
@@ -210,6 +229,7 @@ pub struct AppState {
     pub prefs: Prefs,
     /// By charger serial (or address when the serial is unknown).
     pub this_computer: BTreeMap<String, CachedPort>,
+    pub travel: TravelPrefs,
 }
 
 impl AppState {
@@ -254,16 +274,54 @@ pub fn load_state(dir: &Path) -> AppState {
 }
 
 pub fn save_state(dir: &Path, s: &AppState) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let path = dir.join("state.json");
-    let tmp = dir.join(".state.json.tmp");
     let data = serde_json::to_vec_pretty(s).expect("state serializes");
+    write_atomic(dir, "state.json", &data)
+}
+
+/// Write `dir/name` through a temporary file, so a crash never leaves half a file.
+fn write_atomic(dir: &Path, name: &str, data: &[u8]) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(name);
+    let tmp = dir.join(format!(".{name}.tmp"));
     let mut f =
         fs::File::create(&tmp).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    f.write_all(&data)
+    f.write_all(data)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The charging setups travel mode saved, by charger (serial, or address
+/// when the serial is unknown). Kept apart from `state.json` because the
+/// charger session writes it, before its first travel-mode write.
+const SAVED_PROFILES: &str = "travel-saved.json";
+
+pub fn load_saved_profiles(dir: &Path) -> BTreeMap<String, SavedProfile> {
+    fs::read(dir.join(SAVED_PROFILES))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Save (`Some`) or forget (`None`) one charger's saved setup.
+pub fn save_saved_profile(
+    dir: &Path,
+    key: &str,
+    profile: Option<&SavedProfile>,
+) -> Result<(), String> {
+    let mut all = load_saved_profiles(dir);
+    match profile {
+        Some(p) => {
+            all.insert(key.to_string(), p.clone());
+        }
+        None => {
+            if all.remove(key).is_none() {
+                return Ok(());
+            }
+        }
+    }
+    let data = serde_json::to_vec_pretty(&all).expect("profiles serialize");
+    write_atomic(dir, SAVED_PROFILES, &data)
 }
 
 #[cfg(test)]
@@ -325,6 +383,51 @@ mod tests {
         .unwrap();
         let s = load_state(&dir);
         assert!(!s.prefs.detect_this_computer && s.prefs.show_history);
+        assert_eq!(s.travel, TravelPrefs::default(), "off, 45 of 65 W");
+        assert_eq!(s.travel.config().limits, TravelLimits::default());
+    }
+
+    #[test]
+    fn travel_settings_and_saved_profiles_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("pm");
+        let mut s = AppState::default();
+        s.travel.enabled = true;
+        s.travel.limits = TravelLimits {
+            laptop_w: 60,
+            budget_w: 75,
+        };
+        save_state(&dir, &s).unwrap();
+        assert_eq!(load_state(&dir).travel, s.travel);
+        // Out-of-range amounts from a hand-edited file are clamped on use.
+        fs::write(
+            dir.join("state.json"),
+            br#"{"travel": {"enabled": true, "limits": {"laptop_w": 90, "budget_w": 200}}}"#,
+        )
+        .unwrap();
+        let c = load_state(&dir).travel.config();
+        assert!(c.enabled);
+        assert_eq!(
+            c.limits,
+            TravelLimits {
+                laptop_w: 90,
+                budget_w: 160
+            }
+        );
+
+        assert!(load_saved_profiles(&dir).is_empty());
+        let p = SavedProfile {
+            mode: 0,
+            ab: vec![4, 0, 0, 15, 45, 0, 2, 0x3B, 0],
+        };
+        save_saved_profile(&dir, "AQLDJW1", Some(&p)).unwrap();
+        save_saved_profile(&dir, "OTHER", Some(&p)).unwrap();
+        assert_eq!(load_saved_profiles(&dir).get("AQLDJW1"), Some(&p));
+        save_saved_profile(&dir, "AQLDJW1", None).unwrap();
+        save_saved_profile(&dir, "AQLDJW1", None).unwrap();
+        let all = load_saved_profiles(&dir);
+        assert_eq!(all.len(), 1);
+        assert!(all.contains_key("OTHER"));
     }
 
     #[test]

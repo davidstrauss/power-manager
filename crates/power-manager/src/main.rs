@@ -6,6 +6,7 @@ mod history;
 mod model;
 mod store;
 mod this_computer;
+mod travel;
 mod ui;
 
 use adw::prelude::*;

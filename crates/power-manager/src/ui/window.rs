@@ -12,6 +12,7 @@ use crate::model::{
     NearbyCharger, SettingSync, Source, StartPage, Syncs, ThisComputer, SETTING_GRACE,
 };
 use crate::store::{AccountSummary, AppState};
+use crate::travel::{self, Phase, TravelConfig, TravelLimits, TravelView};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
@@ -82,6 +83,9 @@ fn set_items(row: &adw::ComboRow, items: &[String]) {
 /// How long the brightness control must rest before the value is sent.
 const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
 
+/// How long a travel-mode amount must rest before it is sent.
+const TRAVEL_DEBOUNCE: Duration = Duration::from_millis(800);
+
 /// How often the history summary (visible and spoken) is refreshed: rarely
 /// enough not to flood a screen reader.
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
@@ -137,6 +141,16 @@ mod imp {
         #[template_child]
         pub auto_rotate_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub travel_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub travel_laptop_row: TemplateChild<adw::SpinRow>,
+        #[template_child]
+        pub travel_budget_row: TemplateChild<adw::SpinRow>,
+        #[template_child]
+        pub travel_limits_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub travel_saved_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
         pub port1: TemplateChild<PortGroup>,
         #[template_child]
         pub port2: TemplateChild<PortGroup>,
@@ -171,6 +185,9 @@ mod imp {
         pub debounce: RefCell<Option<glib::SourceId>>,
         /// Set while the code (not the user) changes a control.
         pub updating: Cell<bool>,
+        /// Travel mode on the open charger, as its session last reported.
+        pub travel_view: RefCell<Option<TravelView>>,
+        pub travel_debounce: RefCell<Option<glib::SourceId>>,
 
         /// Power history per charger (by Bluetooth address), this run only.
         pub histories: RefCell<HashMap<String, Rc<RefCell<History>>>>,
@@ -306,6 +323,8 @@ impl Window {
             });
         }
 
+        self.setup_travel();
+
         let w = self.downgrade();
         imp.detect_row.connect_active_notify(move |row| {
             if let Some(w) = w.upgrade() {
@@ -371,6 +390,129 @@ impl Window {
                 w.imp().history_chart.resume();
             }
         });
+    }
+
+    fn setup_travel(&self) {
+        let imp = self.imp();
+        let w = self.downgrade();
+        imp.travel_row.connect_active_notify(move |_| {
+            if let Some(w) = w.upgrade() {
+                if !w.imp().updating.get() {
+                    w.send_travel();
+                }
+                w.update_travel();
+                w.update_charger_page();
+            }
+        });
+        let w = self.downgrade();
+        imp.travel_budget_row
+            .connect_notify_local(Some("value"), move |row, _| {
+                if let Some(w) = w.upgrade() {
+                    // The laptop amount can be at most the budget.
+                    let max = TravelLimits::max_laptop_w(row.value().round() as u8);
+                    w.imp()
+                        .travel_laptop_row
+                        .adjustment()
+                        .set_upper(f64::from(max));
+                    w.travel_amount_changed();
+                }
+            });
+        let w = self.downgrade();
+        imp.travel_laptop_row
+            .connect_notify_local(Some("value"), move |_, _| {
+                if let Some(w) = w.upgrade() {
+                    w.travel_amount_changed();
+                }
+            });
+    }
+
+    /// Travel mode as the controls show it.
+    fn travel_config(&self) -> TravelConfig {
+        let imp = self.imp();
+        TravelConfig {
+            enabled: imp.travel_row.is_active(),
+            limits: TravelLimits {
+                laptop_w: imp.travel_laptop_row.value().round() as u8,
+                budget_w: imp.travel_budget_row.value().round() as u8,
+            }
+            .normalized(),
+        }
+    }
+
+    fn send_travel(&self) {
+        if let Some(id) = self.imp().travel_debounce.take() {
+            id.remove();
+        }
+        let c = self.travel_config();
+        self.send(Cmd::SetTravel {
+            enabled: c.enabled,
+            limits: c.limits,
+        });
+    }
+
+    /// A spin row changed: show the new limits now, send them once the
+    /// control rests (each new limit makes the ports renegotiate).
+    fn travel_amount_changed(&self) {
+        let imp = self.imp();
+        self.update_travel();
+        if imp.updating.get() {
+            return;
+        }
+        if let Some(id) = imp.travel_debounce.take() {
+            id.remove();
+        }
+        let w = self.downgrade();
+        let id = glib::timeout_add_local_once(TRAVEL_DEBOUNCE, move || {
+            if let Some(w) = w.upgrade() {
+                w.imp().travel_debounce.take();
+                w.send_travel();
+            }
+        });
+        imp.travel_debounce.replace(Some(id));
+    }
+
+    /// Refresh the travel-mode rows.
+    fn update_travel(&self) {
+        let imp = self.imp();
+        let st = imp.status.borrow().clone().unwrap_or_default();
+        let r = travel::rows(
+            self.travel_config(),
+            imp.travel_view.borrow().as_ref(),
+            &st,
+            imp.this_computer.get().map(|t| t.port),
+        );
+        imp.travel_row.set_subtitle(&r.state);
+        imp.travel_limits_row.set_title(r.limits_title);
+        imp.travel_limits_row.set_subtitle(&r.limits);
+        imp.travel_limits_row
+            .update_property(&[gtk::accessible::Property::Description(&r.limits_spoken)]);
+        imp.travel_saved_row.set_visible(r.saved.is_some());
+        if let Some(s) = &r.saved {
+            imp.travel_saved_row.set_subtitle(s);
+        }
+    }
+
+    fn travel_event(&self, v: TravelView) {
+        let imp = self.imp();
+        let before = imp.travel_view.replace(Some(v.clone())).map(|o| o.phase);
+        if before.as_ref() != Some(&v.phase) {
+            match &v.phase {
+                Phase::Applied => {
+                    let spoken = v
+                        .limits
+                        .map(|l| travel::limits_spoken(&l, imp.this_computer.get().map(|t| t.port)))
+                        .unwrap_or_default();
+                    self.announce(
+                        &format!("Travel mode limits applied. {spoken}"),
+                        gtk::AccessibleAnnouncementPriority::Medium,
+                    );
+                }
+                Phase::Failed(why) => self.toast(why),
+                _ => {}
+            }
+        }
+        self.update_travel();
+        self.update_charger_page();
     }
 
     fn apply_show_history(&self, on: bool) {
@@ -568,7 +710,15 @@ impl Window {
         imp.updating.set(true);
         imp.detect_row.set_active(s.prefs.detect_this_computer);
         imp.history_pref_row.set_active(s.prefs.show_history);
+        // A pending amount the user is still choosing wins over the saved one.
+        if imp.travel_debounce.borrow().is_none() {
+            let l = s.travel.limits.normalized();
+            imp.travel_row.set_active(s.travel.enabled);
+            imp.travel_budget_row.set_value(f64::from(l.budget_w));
+            imp.travel_laptop_row.set_value(f64::from(l.laptop_w));
+        }
         imp.updating.set(false);
+        self.update_travel();
         self.apply_show_history(s.prefs.show_history);
         imp.state.replace(s);
         self.rebuild_list();
@@ -727,6 +877,7 @@ impl Window {
     fn reset_live(&self) {
         let imp = self.imp();
         imp.status.replace(None);
+        imp.travel_view.replace(None);
         imp.syncs.borrow_mut().reset();
         if let Some(id) = imp.debounce.take() {
             id.remove();
@@ -850,6 +1001,10 @@ impl Window {
                 self.update_history_summary(true);
                 self.show_status();
             }
+            ChargerEvent::Travel(v) => self.travel_event(v),
+            ChargerEvent::TravelRestored(what) => self.toast(&format!(
+                "Travel mode ended. Your own setup is back: {what}"
+            )),
             ChargerEvent::WriteAck { setting, ok } => {
                 if !ok {
                     self.toast(&refused_message(setting));
@@ -898,8 +1053,15 @@ impl Window {
         let st = imp.status.borrow().clone().unwrap_or_default();
         imp.brightness_row
             .set_sensitive(live && st.brightness.is_some());
+        // Travel mode owns the charging mode while it is on or restoring.
+        let travel_busy = imp.travel_row.is_active()
+            || imp
+                .travel_view
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| v.phase == Phase::Restoring);
         imp.charging_mode_row
-            .set_sensitive(live && st.charging_mode.is_some());
+            .set_sensitive(live && st.charging_mode.is_some() && !travel_busy);
         imp.screen_off_row
             .set_sensitive(live && st.screen_off.is_some());
         imp.orientation_row
@@ -983,6 +1145,7 @@ impl Window {
             }
         }
         imp.updating.set(false);
+        self.update_travel();
         self.update_charger_page();
     }
 

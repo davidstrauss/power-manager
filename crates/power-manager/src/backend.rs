@@ -5,6 +5,7 @@
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort};
 use crate::this_computer::{self, Action, Detector, Sample};
+use crate::travel::{self, Controller, TravelConfig, TravelLimits, TravelView};
 use anker_cloud::{AnkerClient, ClientInfo, Region};
 use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
@@ -15,7 +16,7 @@ use prime_proto::opcodes::{
     SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
 };
 use prime_proto::requests::{self, StatusBody};
-use prime_proto::settings::Write;
+use prime_proto::settings::{CustomPower, Write};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,9 +36,10 @@ const fn telemetry(opcode: u16, why: &'static str) -> Entry {
 /// success (`02 0A`, which the official app sends on every connection and
 /// which pairs a reset charger), and the setting writes the protocol doc
 /// rates high or medium confidence (§13, §16): screen brightness `02 04`,
-/// screen-off time `02 03`, charging mode `02 06` (the app sends only the
-/// AI and standard modes), port on/off `02 07`, orientation `02 0B` and
-/// automatic rotation `02 0D`. Nothing else can reach the charger.
+/// screen-off time `02 03`, charging mode `02 06` (the AI and standard
+/// modes, and travel mode's custom profile; see [`app_sends`]), port on/off
+/// `02 07`, orientation `02 0B` and automatic rotation `02 0D`. Nothing else
+/// can reach the charger.
 static EXTRA: [Entry; 8] = [
     telemetry(GET_ALL_INFO, "read: get all device info"),
     telemetry(
@@ -46,17 +48,33 @@ static EXTRA: [Entry; 8] = [
     ),
     telemetry(SET_BRIGHTNESS, "write: screen brightness"),
     telemetry(SET_SCREEN_OFF_TIME, "write: screen-off time"),
-    telemetry(SET_CHARGING_MODE, "write: charging mode"),
+    telemetry(
+        SET_CHARGING_MODE,
+        "write: charging mode, and travel mode's custom profile (mode 2)",
+    ),
     telemetry(SET_PORT_SWITCH, "write: port on/off"),
     telemetry(SET_SCREEN_ORIENTATION, "write: screen orientation"),
     telemetry(SET_AUTO_ROTATE, "write: automatic rotation"),
 ];
 pub const ALLOWLIST: Allowlist = Allowlist::new(&EXTRA);
 
-/// Whether the app sends this write. The experimental custom profile is
-/// never sent, even though it shares `02 06` with the charging mode.
+/// Whether the app sends this write: a hard check on top of the opcode
+/// allowlist, because the custom profile shares `02 06` with the charging
+/// mode.
+///
+/// The custom profile is allowed only as travel mode uses it (protocol doc
+/// §16): mode value 2, the one confirmed on hardware, with every port at 0
+/// or 15–140 W and at most 160 W in total. Travel mode writes its limits
+/// this way and, when it ends, writes the user's stored profile (status
+/// `AB`) back the same way. The charger acknowledges this write with 0x04
+/// even when it applies it, so travel mode confirms it from status instead.
 pub fn app_sends(w: &Write) -> bool {
-    !matches!(w, Write::CustomPower(_))
+    match w {
+        Write::CustomPower(c) => {
+            c.mode == CustomPower::MODE && CustomPower::check_watts(&c.watts).is_ok()
+        }
+        _ => true,
+    }
 }
 
 /// Country sent in bind success (the official app's default).
@@ -98,6 +116,11 @@ pub enum Cmd {
     Write(Write),
     SetDetectThisComputer(bool),
     SetShowHistory(bool),
+    /// Travel mode's switch and amounts.
+    SetTravel {
+        enabled: bool,
+        limits: TravelLimits,
+    },
     /// From a session: a confirmed "this computer" port for a charger.
     RememberThisComputer {
         key: String,
@@ -143,6 +166,10 @@ pub enum ChargerEvent {
     },
     /// Which port powers this computer (`None`: unknown or none).
     ThisComputer(Option<ThisComputer>),
+    /// Where travel mode stands on this charger.
+    Travel(TravelView),
+    /// Travel mode ended and the user's own setup is back (described).
+    TravelRestored(String),
     Ended(EndReason),
 }
 
@@ -177,6 +204,7 @@ fn now_secs() -> u32 {
 enum SessCmd {
     Write(Write),
     Detect(bool),
+    Travel(TravelConfig),
     Close,
 }
 
@@ -191,6 +219,13 @@ struct DetectSetup {
     cache: BTreeMap<String, CachedPort>,
     /// Sends [`Cmd::RememberThisComputer`] back to the backend.
     cmd: mpsc::UnboundedSender<Cmd>,
+}
+
+/// What a session needs for travel mode.
+struct TravelSetup {
+    config: TravelConfig,
+    /// Where the user's saved charging setups are kept.
+    dir: PathBuf,
 }
 
 struct Backend {
@@ -345,6 +380,17 @@ impl Backend {
                 self.state.prefs.show_history = on;
                 self.save_state();
             }
+            Cmd::SetTravel { enabled, limits } => {
+                let t = &mut self.state.travel;
+                if (t.enabled, t.limits) != (enabled, limits) {
+                    t.enabled = enabled;
+                    t.limits = limits;
+                    self.save_state();
+                }
+                if let Some(r) = &self.session {
+                    let _ = r.tx.send(SessCmd::Travel(self.state.travel.config()));
+                }
+            }
             Cmd::RememberThisComputer { key, port } => {
                 if self.state.this_computer.get(&key) != Some(&port) {
                     self.state.this_computer.insert(key, port);
@@ -414,7 +460,11 @@ impl Backend {
             cache: self.state.this_computer.clone(),
             cmd: self.own.clone(),
         };
-        let task = tokio::spawn(run_session(addr, user_id, pair, detect, rx, send));
+        let travel = TravelSetup {
+            config: self.state.travel.config(),
+            dir: self.dir.clone(),
+        };
+        let task = tokio::spawn(run_session(addr, user_id, pair, detect, travel, rx, send));
         self.session = Some(Running { tx, task });
     }
 }
@@ -594,6 +644,8 @@ struct Detection {
     cmd: mpsc::UnboundedSender<Cmd>,
     samples: VecDeque<(std::time::Instant, Sample)>,
     pulse_started: Option<std::time::Instant>,
+    /// The port last shown as this computer's (confirmed or probable).
+    port: Option<usize>,
 }
 
 /// Samples kept for the pulse baseline and its aftermath.
@@ -611,6 +663,7 @@ impl Detection {
             cmd: setup.cmd,
             samples: VecDeque::new(),
             pulse_started: None,
+            port: None,
         }
     }
 
@@ -618,6 +671,7 @@ impl Detection {
         match a {
             Action::Nothing => {}
             Action::Show(v) => {
+                self.port = v.map(|t| t.port);
                 if let Some(t) = v.filter(|t| t.confirmed) {
                     let _ = self.cmd.send(Cmd::RememberThisComputer {
                         key: self.key.clone(),
@@ -684,11 +738,32 @@ impl Detection {
     }
 }
 
+/// How often status is read back while a travel-mode write is unconfirmed.
+const TRAVEL_READBACK: Duration = Duration::from_secs(2);
+
+/// Send one setting write, if the app sends it at all ([`app_sends`]). The
+/// custom profile's acknowledgement is not reported: the charger answers it
+/// with 0x04 even when it applies it, and travel mode reads status instead.
+async fn send_write(
+    s: &Session,
+    w: &Write,
+    written: &mut BTreeMap<u16, Option<&'static str>>,
+) -> Result<(), prime_ble::Error> {
+    if !app_sends(w) {
+        return Ok(());
+    }
+    let report = (!matches!(w, Write::CustomPower(_))).then(|| w.setting());
+    written.insert(w.opcode(), report);
+    s.send(FUNCTION_TELEMETRY, w.opcode(), &w.body(now_secs()))
+        .await
+}
+
 async fn run_session(
     addr: prime_ble::Address,
     user_id: String,
     pairing: bool,
     setup: DetectSetup,
+    travel_setup: TravelSetup,
     mut rx: mpsc::UnboundedReceiver<SessCmd>,
     send: impl Fn(ChargerEvent) + Send + Sync + 'static,
 ) {
@@ -711,23 +786,27 @@ async fn run_session(
         serial: s.info().serial.clone(),
     });
     let key = s.info().serial.clone().unwrap_or_else(|| addr.to_string());
-    let mut detection = Detection::new(setup, key);
+    let mut detection = Detection::new(setup, key.clone());
+    let saved = store::load_saved_profiles(&travel_setup.dir).remove(&key);
+    let mut travel = Controller::new(travel_setup.config, saved);
+    let mut travel_shown: Option<TravelView> = None;
     let end = async {
         poll(&s, &user_id).await?;
         let mut status = Status::default();
         let mut last_rx = Instant::now();
         let mut last_poll = Instant::now();
-        // The setting last written per opcode, to name it in its ack.
-        let mut written: BTreeMap<u16, &'static str> = BTreeMap::new();
+        let mut last_readback = Instant::now();
+        // The write last sent per opcode, to name it in its ack (`None`: the
+        // ack is not reported, because status decides).
+        let mut written: BTreeMap<u16, Option<&'static str>> = BTreeMap::new();
         loop {
             loop {
                 match rx.try_recv() {
                     Ok(SessCmd::Write(w)) => {
-                        written.insert(w.opcode(), w.setting());
-                        s.send(FUNCTION_TELEMETRY, w.opcode(), &w.body(now_secs()))
-                            .await?;
+                        send_write(&s, &w, &mut written).await?;
                     }
                     Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
+                    Ok(SessCmd::Travel(c)) => travel.set_config(c),
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
                         return Ok(EndReason::Closed)
                     }
@@ -735,6 +814,46 @@ async fn run_session(
                 }
             }
             detection.tick(&send);
+
+            // Travel mode: at most one write at a time, confirmed from status.
+            match travel.step(&status, detection.port, std::time::Instant::now()) {
+                Some(travel::Action::Write(w)) => {
+                    send_write(&s, &w, &mut written).await?;
+                    last_readback = Instant::now();
+                }
+                Some(travel::Action::Persist(p)) => {
+                    travel.persisted(store::save_saved_profile(
+                        &travel_setup.dir,
+                        &key,
+                        p.as_ref(),
+                    ));
+                }
+                None => {}
+            }
+            if let Some(p) = travel.take_restored() {
+                send(ChargerEvent::TravelRestored(p.describe()));
+            }
+            let v = travel.view();
+            if travel_shown.as_ref() != Some(&v) {
+                send(ChargerEvent::Travel(v.clone()));
+                travel_shown = Some(v);
+            }
+            // While a travel write waits for confirmation, read status back
+            // every few seconds in case no push carries the fields.
+            if matches!(
+                travel.phase(),
+                travel::Phase::Writing | travel::Phase::Restoring
+            ) && last_readback.elapsed() > TRAVEL_READBACK
+            {
+                last_readback = Instant::now();
+                s.send(
+                    FUNCTION_TELEMETRY,
+                    GET_ALL_INFO,
+                    &requests::get_all_info(StatusBody::Public, now_secs()),
+                )
+                .await?;
+            }
+
             match s.recv(Duration::from_millis(250)).await? {
                 Some(i) => {
                     last_rx = Instant::now();
@@ -744,11 +863,14 @@ async fn run_session(
                         .then(|| written.remove(&i.opcode()))
                         .flatten();
                     if let Some(setting) = acked {
-                        send(ChargerEvent::WriteAck {
-                            setting,
-                            ok: i.status.is_some_and(|st| st.is_success()),
-                        });
+                        if let Some(setting) = setting {
+                            send(ChargerEvent::WriteAck {
+                                setting,
+                                ok: i.status.is_some_and(|st| st.is_success()),
+                            });
+                        }
                         // Read back at once rather than waiting for a push.
+                        last_readback = Instant::now();
                         s.send(
                             FUNCTION_TELEMETRY,
                             GET_ALL_INFO,
@@ -845,11 +967,18 @@ mod tests {
             let f = Frame::request(FUNCTION_TELEMETRY, w.opcode(), w.body(1), true);
             assert!(ALLOWLIST.check(&f).is_ok(), "{w:?}");
         }
-        let custom = Write::CustomPower(CustomPower::new(2, [65, 0, 0]).unwrap());
-        assert!(
-            !app_sends(&custom),
-            "the experimental profile stays in prime-ctl"
-        );
+        // Travel mode's custom profile: mode 2 with valid limits only.
+        let custom = Write::CustomPower(CustomPower::new(2, [45, 20, 0]).unwrap());
+        assert!(app_sends(&custom));
+        let f = Frame::request(FUNCTION_TELEMETRY, custom.opcode(), custom.body(1), true);
+        assert!(ALLOWLIST.check(&f).is_ok());
+        let mode4 = Write::CustomPower(CustomPower::new(4, [45, 20, 0]).unwrap());
+        assert!(!app_sends(&mode4), "4 is not custom mode on the A2687");
+        let mut bad = CustomPower::new(2, [45, 20, 0]).unwrap();
+        bad.watts = [150, 20, 0];
+        assert!(!app_sends(&Write::CustomPower(bad)), "over a port's 140 W");
+        bad.watts = [140, 15, 15];
+        assert!(!app_sends(&Write::CustomPower(bad)), "over 160 W in total");
     }
 
     #[test]

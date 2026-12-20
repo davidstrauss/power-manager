@@ -319,6 +319,77 @@
                                   </object>
                                 </child>
                                 <child>
+                                  <object class="AdwPreferencesGroup" id="travel_group">
+                                    <property name="title">Travel Mode</property>
+                                    <property name="description">Keeps the charger under an airplane seat outlet's limit by capping each port. Outlets often cut power above about 75 W. Each change makes the ports renegotiate, which briefly interrupts charging.</property>
+                                    <child>
+                                      <object class="AdwSwitchRow" id="travel_row">
+                                        <property name="title">_Travel Mode</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Off</property>
+                                        <property name="subtitle-lines">0</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwSpinRow" id="travel_laptop_row">
+                                        <property name="title">_Laptop Port</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Watts for the port powering this computer, at least 15</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="numeric">True</property>
+                                        <property name="adjustment">
+                                          <object class="GtkAdjustment">
+                                            <property name="lower">15</property>
+                                            <property name="upper">65</property>
+                                            <property name="value">45</property>
+                                            <property name="step-increment">1</property>
+                                            <property name="page-increment">5</property>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwSpinRow" id="travel_budget_row">
+                                        <property name="title">Total _Budget</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Watts for the whole charger, at most 160. The other ports share what the laptop port leaves.</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="numeric">True</property>
+                                        <property name="adjustment">
+                                          <object class="GtkAdjustment">
+                                            <property name="lower">15</property>
+                                            <property name="upper">160</property>
+                                            <property name="value">65</property>
+                                            <property name="step-increment">1</property>
+                                            <property name="page-increment">5</property>
+                                          </object>
+                                        </property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="travel_limits_row">
+                                        <property name="title">Port Limits When On</property>
+                                        <property name="subtitle">—</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="subtitle-selectable">True</property>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="travel_saved_row">
+                                        <property name="title">Your Own Charging Setup</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="visible">False</property>
+                                        <style>
+                                          <class name="property"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child>
                                   <object class="AdwPreferencesGroup">
                                     <property name="title">Screen</property>
                                     <child>
