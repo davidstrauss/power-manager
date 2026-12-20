@@ -2,12 +2,14 @@
 
 use super::airplane_dialog::AirplaneDialog;
 use super::history_chart::HistoryChart;
+use super::load_test_chart::LoadTestChart;
 use super::port_group::PortGroup;
 use super::sign_in::SignInDialog;
 use crate::airplane;
 use crate::backend::{ChargerEvent, Cmd, Event};
 use crate::config::{APP_ID, APP_NAME};
 use crate::history::{self, History, Sample, SERIES};
+use crate::load_test::{RunView, Stage};
 use crate::model::{
     charger_view, merge_entries, port_off_needs_confirmation, refused_message, start_page,
     AccountDevice, ChargerEntry, ChoiceView, ConnInput, ConnState, EndReason, IdentityKind,
@@ -121,6 +123,9 @@ const BRIGHTNESS_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How long a travel-mode amount must rest before it is sent.
 const TRAVEL_DEBOUNCE: Duration = Duration::from_millis(800);
 
+/// How long the load test's chart stays open after the result.
+const TEST_DETAILS_FOR: Duration = Duration::from_secs(30);
+
 /// Seconds since 1970, for "checked … ago".
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
@@ -166,6 +171,24 @@ mod imp {
         pub reconnect_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub pair_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub test_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub test_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub test_again_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub test_dismiss_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub test_status_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub test_spinner: TemplateChild<adw::Spinner>,
+        #[template_child]
+        pub test_details: TemplateChild<adw::ExpanderRow>,
+        #[template_child]
+        pub test_chart: TemplateChild<LoadTestChart>,
+        #[template_child]
+        pub test_off_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub this_computer_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -246,6 +269,13 @@ mod imp {
         pub this_computer: Cell<Option<ThisComputer>>,
         /// What is known about this computer's port on the open charger.
         pub placement: Cell<Placement>,
+        /// The load test as last reported.
+        pub test_view: RefCell<Option<RunView>>,
+        /// A score row per port under the load test chart, with its
+        /// "match" mark.
+        pub test_rows: RefCell<Vec<(adw::ActionRow, gtk::Image)>>,
+        /// Folds the load test's details away a while after the result.
+        pub test_collapse: RefCell<Option<glib::SourceId>>,
         /// Write-then-confirm state of every setting control.
         pub syncs: RefCell<Syncs>,
         pub debounce: RefCell<Option<glib::SourceId>>,
@@ -278,6 +308,7 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             PortGroup::ensure_type();
             HistoryChart::ensure_type();
+            LoadTestChart::ensure_type();
             klass.bind_template();
         }
 
@@ -412,6 +443,7 @@ impl Window {
         });
 
         self.setup_history();
+        self.setup_load_test();
         self.setup_background();
 
         let (tx, rx) = match crate::demo::scenario() {
@@ -807,6 +839,150 @@ impl Window {
         }
         self.update_travel();
         self.update_charger_page();
+    }
+
+    fn setup_load_test(&self) {
+        let imp = self.imp();
+        let rows = PORT_NAMES
+            .iter()
+            .map(|name| {
+                let row = adw::ActionRow::builder()
+                    .title(*name)
+                    .subtitle("No reading")
+                    .subtitle_lines(0)
+                    .use_markup(false)
+                    .build();
+                let mark = gtk::Image::builder()
+                    .icon_name("object-select-symbolic")
+                    .visible(false)
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build();
+                mark.add_css_class("success");
+                row.add_suffix(&mark);
+                imp.test_details.add_row(&row);
+                (row, mark)
+            })
+            .collect();
+        imp.test_rows.replace(rows);
+
+        let w = self.downgrade();
+        imp.test_banner.connect_button_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.send(Cmd::CancelDetection);
+            }
+        });
+        let w = self.downgrade();
+        imp.test_dismiss_button.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.hide_load_test();
+            }
+        });
+        let w = self.downgrade();
+        imp.test_off_row.connect_activated(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.stop_automatic_detection();
+            }
+        });
+    }
+
+    /// "Don't Do This Automatically": switch the preference off (which also
+    /// stops a test that is running), and say where the switch is.
+    fn stop_automatic_detection(&self) {
+        let imp = self.imp();
+        // The switch's handler sends the change.
+        imp.detect_row.set_active(false);
+        self.toast_with(
+            "Automatic detection is off. The switch is under Preferences in the charger list.",
+            "_Preferences",
+            |w| {
+                let imp = w.imp();
+                imp.nav.pop_to_tag("chargers");
+                imp.detect_row.grab_focus();
+            },
+        );
+    }
+
+    fn hide_load_test(&self) {
+        let imp = self.imp();
+        if let Some(id) = imp.test_collapse.take() {
+            id.remove();
+        }
+        imp.test_view.replace(None);
+        imp.test_banner.set_revealed(false);
+        imp.test_group.set_visible(false);
+        imp.test_chart.set_view(None);
+    }
+
+    /// The load test started, moved on, or ended.
+    fn load_test_event(&self, v: RunView) {
+        let imp = self.imp();
+        let before = imp.test_view.replace(Some(v.clone()));
+        let started = before
+            .as_ref()
+            .is_none_or(|b| !b.active() || b.attempt != v.attempt)
+            && v.active();
+        // A first try that ends with two ports is run again at once.
+        let ended = before.as_ref().is_some_and(|b| b.active()) && !v.active() && !v.retries();
+
+        if started {
+            if let Some(id) = imp.test_collapse.take() {
+                id.remove();
+            }
+            imp.test_group.set_visible(true);
+            imp.test_details.set_expanded(true);
+            if v.attempt == 1 {
+                super::announce(
+                    self,
+                    &v.announcement(),
+                    gtk::AccessibleAnnouncementPriority::Medium,
+                );
+            }
+        }
+        imp.test_banner.set_title(&v.banner());
+        imp.test_banner.set_revealed(v.active());
+        imp.test_spinner.set_visible(v.active());
+        imp.test_again_button.set_visible(!v.active());
+        imp.test_dismiss_button.set_visible(!v.active());
+        imp.test_off_row
+            .set_visible(imp.state.borrow().prefs.detect_this_computer);
+        imp.test_status_row.set_title(&v.headline());
+        imp.test_status_row.set_subtitle(&v.detail());
+        imp.test_chart.set_view(Some(v.clone()));
+        imp.test_chart
+            .update_property(&[gtk::accessible::Property::Description(&v.description())]);
+        let matched = v.matched();
+        for (p, (row, mark)) in imp.test_rows.borrow().iter().enumerate() {
+            let text = crate::load_test::score_text(p, &v.scores[p]);
+            // "C1: 96% match, …" → the row is titled C1 already.
+            let rest = text.split_once(": ").map_or(text.as_str(), |(_, r)| r);
+            let mut sub = rest[..1].to_uppercase() + &rest[1..];
+            if matched == Some(p) {
+                sub = format!("This computer · {sub}");
+            }
+            row.set_subtitle(&sub);
+            mark.set_visible(matched == Some(p));
+        }
+
+        if ended {
+            super::announce(
+                self,
+                &v.announcement(),
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+            // Keep the chart a while, then fold the details away; the result
+            // stays until dismissed.
+            let w = self.downgrade();
+            let id = glib::timeout_add_local_once(TEST_DETAILS_FOR, move || {
+                if let Some(w) = w.upgrade() {
+                    w.imp().test_collapse.take();
+                    w.imp().test_details.set_expanded(false);
+                }
+            });
+            imp.test_collapse.replace(Some(id));
+        }
+        if v.stage == Stage::Cancelled && ended {
+            imp.test_status_row.grab_focus();
+        }
     }
 
     fn apply_show_history(&self, on: bool) {
@@ -1282,6 +1458,7 @@ impl Window {
         if let Some(id) = imp.debounce.take() {
             id.remove();
         }
+        self.hide_load_test();
         self.show_status();
     }
 
@@ -1421,6 +1598,7 @@ impl Window {
                 self.update_history_summary(true);
                 self.show_status();
             }
+            ChargerEvent::LoadTest(v) => self.load_test_event(*v),
             ChargerEvent::Travel(v) => self.travel_event(v),
             ChargerEvent::TravelRestored(what) => self.toast(&format!(
                 "Travel mode ended. Your own setup is back: {what}"

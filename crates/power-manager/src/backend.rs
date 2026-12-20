@@ -3,7 +3,7 @@
 //! touches GTK.
 
 use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
-use crate::load_test::{self, Load, Run, Step};
+use crate::load_test::{self, Load, Run, RunView, Step};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
 };
@@ -265,6 +265,9 @@ pub enum ChargerEvent {
     },
     /// What is known about which port powers this computer.
     ThisComputer(Placement),
+    /// The "this computer" load test: sent when it starts, with every
+    /// reading and step during it, and when it finishes or is cancelled.
+    LoadTest(Box<RunView>),
     /// Where travel mode stands on this charger.
     Travel(TravelView),
     /// Travel mode ended and the user's own setup is back (described).
@@ -1130,7 +1133,9 @@ impl Detection {
                 // Anything else shown ends a test still running.
                 self.load = None;
                 if let Some(r) = self.run.as_mut() {
-                    r.cancel(now);
+                    if r.cancel(now) {
+                        send(ChargerEvent::LoadTest(Box::new(r.view(now))));
+                    }
                 }
                 self.port = p.port().map(|t| t.port);
                 match p {
@@ -1155,7 +1160,9 @@ impl Detection {
                 send(ChargerEvent::ThisComputer(p));
             }
             Action::Test => {
-                self.run = Some(Run::new(now, attempt));
+                let run = Run::new(now, attempt);
+                send(ChargerEvent::LoadTest(Box::new(run.view(now))));
+                self.run = Some(run);
                 send(ChargerEvent::ThisComputer(Placement::Checking));
             }
         }
@@ -1164,8 +1171,9 @@ impl Detection {
     fn on_status(&mut self, status: &Status, send: &impl Fn(ChargerEvent)) {
         let now = std::time::Instant::now();
         self.power = this_computer::read_power(Path::new(POWER_SUPPLY));
-        if let Some(r) = self.run.as_mut() {
+        if let Some(r) = self.run.as_mut().filter(|r| r.active()) {
             r.push(now, load_test::sample(status));
+            send(ChargerEvent::LoadTest(Box::new(r.view(now))));
         }
         let a = self.detector.on_status(status, &self.power, now);
         self.apply(a, 1, send);
@@ -1177,7 +1185,11 @@ impl Detection {
             return;
         };
         let now = std::time::Instant::now();
-        match run.tick(now) {
+        let step = run.tick(now);
+        if step.is_some() {
+            send(ChargerEvent::LoadTest(Box::new(run.view(now))));
+        }
+        match step {
             None => {}
             Some(Step::LoadOn) => self.load = Some(Load::start()),
             Some(Step::LoadOff) => self.load = None,

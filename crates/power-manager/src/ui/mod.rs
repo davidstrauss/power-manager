@@ -2,6 +2,7 @@
 
 mod airplane_dialog;
 mod history_chart;
+mod load_test_chart;
 mod port_group;
 mod screenshot;
 mod sign_in;

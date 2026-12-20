@@ -35,7 +35,7 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 
-# shot FILE SCENARIO PAGE SCROLL SIZE STYLE
+# shot FILE SCENARIO PAGE SCROLL SIZE STYLE [DELAY]
 shot() {
   env GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" \
     GSETTINGS_BACKEND=memory GTK_A11Y=none \
@@ -46,6 +46,7 @@ shot() {
     POWER_MANAGER_SCREENSHOT_SCROLL="$4" \
     POWER_MANAGER_SCREENSHOT_SIZE="$5" \
     POWER_MANAGER_SCREENSHOT_STYLE="$6" \
+    POWER_MANAGER_SCREENSHOT_DELAY="${7:-6}" \
     timeout 60 "$bin"
 }
 
@@ -54,6 +55,9 @@ shot charger-dark.png 1 charger ports 640x1560 dark
 shot travel-mode.png travel charger travel 640x580 light
 shot chargers.png 1 chargers top 640x650 light
 shot airplane-networks.png travel airplane top 640x860 light
+# The load test in its second step: about 3 s of lead-in, then 2 s busy
+# and 3 s resting per step.
+shot this-computer-detection.png detect charger top 640x800 light 10.6
 
 if command -v oxipng >/dev/null; then
   oxipng -q -o 4 --strip safe "$out"/*.png

@@ -264,6 +264,12 @@
                         </property>
                       </object>
                     </child>
+                    <!-- Shown while the "this computer" load test runs, wherever the page is scrolled. -->
+                    <child type="top">
+                      <object class="AdwBanner" id="test_banner">
+                        <property name="button-label">_Cancel</property>
+                      </object>
+                    </child>
                     <property name="content">
                       <object class="GtkStack" id="charger_stack">
                         <property name="transition-type">crossfade</property>
@@ -318,6 +324,92 @@
                             <property name="name">live</property>
                             <property name="child">
                               <object class="AdwPreferencesPage" id="live_page">
+                                <child>
+                                  <object class="AdwPreferencesGroup" id="test_group">
+                                    <property name="visible">False</property>
+                                    <property name="title">Finding This Computer's Port</property>
+                                    <property name="description">The processor is loaded in three steps of 2 seconds, and each port's power is compared with them. Fans may spin up. The chart shows only the charger's own readings.</property>
+                                    <property name="header-suffix">
+                                      <object class="GtkBox">
+                                        <property name="spacing">6</property>
+                                        <property name="valign">center</property>
+                                        <child>
+                                          <object class="GtkButton" id="test_again_button">
+                                            <property name="label">Check _Again</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="visible">False</property>
+                                            <property name="action-name">win.check-this-computer</property>
+                                            <property name="tooltip-text">Run the load test again</property>
+                                            <accessibility>
+                                              <property name="label">Check this computer's port again</property>
+                                            </accessibility>
+                                            <style>
+                                              <class name="flat"/>
+                                            </style>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkButton" id="test_dismiss_button">
+                                            <property name="label">_Dismiss</property>
+                                            <property name="use-underline">True</property>
+                                            <property name="visible">False</property>
+                                            <accessibility>
+                                              <property name="label">Dismiss the load test result</property>
+                                            </accessibility>
+                                            <style>
+                                              <class name="flat"/>
+                                            </style>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </property>
+                                    <child>
+                                      <object class="AdwActionRow" id="test_status_row">
+                                        <property name="title">Starting</property>
+                                        <property name="use-markup">False</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <child type="prefix">
+                                          <object class="AdwSpinner" id="test_spinner">
+                                            <accessibility>
+                                              <property name="label">Load test running</property>
+                                            </accessibility>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwExpanderRow" id="test_details">
+                                        <property name="title">_Details</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">The load steps and each port's power and match</property>
+                                        <child>
+                                          <object class="GtkListBoxRow">
+                                            <property name="activatable">False</property>
+                                            <property name="selectable">False</property>
+                                            <property name="focusable">False</property>
+                                            <property name="child">
+                                              <object class="PmLoadTestChart" id="test_chart">
+                                                <property name="margin-start">12</property>
+                                                <property name="margin-end">12</property>
+                                                <property name="margin-top">12</property>
+                                                <property name="margin-bottom">10</property>
+                                              </object>
+                                            </property>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="test_off_row">
+                                        <property name="title">Do_n't Do This Automatically</property>
+                                        <property name="use-underline">True</property>
+                                        <property name="subtitle">Turns off “Detect This Computer's Port” in Preferences, on the charger list</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="activatable">True</property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
                                 <child>
                                   <object class="AdwPreferencesGroup">
                                     <property name="title">Charger</property>

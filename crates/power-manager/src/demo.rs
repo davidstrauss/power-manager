@@ -3,16 +3,20 @@
 //!
 //! Started with the hidden `--demo` switch or `POWER_MANAGER_DEMO=1`
 //! (`--demo=travel` or `POWER_MANAGER_DEMO=travel` starts with travel mode on
-//! over an airplane Wi-Fi). It answers the UI's [`Cmd`]s with [`Event`]s like
+//! over an airplane Wi-Fi; `detect` runs the "this computer" load test on
+//! connecting, as Check Again does in any scenario: the laptop's simulated
+//! draw rises while the simulated load is on, and the real scoring decides).
+//! It answers the UI's [`Cmd`]s with [`Event`]s like
 //! the real backend, but touches no Bluetooth, keyring, network,
 //! NetworkManager or saved settings: every write only changes the fake state
 //! in memory.
 
 use crate::airplane::{self, Matcher};
 use crate::backend::{ChargerEvent, Cmd, Event, EventTx};
+use crate::load_test::{self, Run, Step};
 use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
 use crate::store::{AccountSummary, AppState};
-use crate::this_computer::Placement;
+use crate::this_computer::{Action, Detector, Placement, PowerState};
 use crate::travel::{self, Controller, SavedProfile, TravelLimits, TravelView};
 use prime_proto::a2687::{FirmwareVersion, PortControl, PortReading, Status, PORT_COUNT};
 use prime_proto::settings::{Choice, CustomPower, Orientation, ScreenOffTime, Write};
@@ -34,6 +38,9 @@ pub enum Scenario {
     /// On a plane: travel mode turned on by an airplane Wi-Fi, 45 W for the
     /// laptop within a 65 W budget, already applied.
     Travel,
+    /// At a desk, with the "this computer" load test running from the
+    /// start (the laptop on C1 draws more while the simulated load is on).
+    Detect,
 }
 
 impl Scenario {
@@ -41,6 +48,7 @@ impl Scenario {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "0" | "false" | "no" | "off" => None,
             "travel" => Some(Scenario::Travel),
+            "detect" => Some(Scenario::Detect),
             _ => Some(Scenario::Desk),
         }
     }
@@ -101,17 +109,28 @@ const BACKFILL: u64 = 599;
 const TICK: Duration = Duration::from_secs(1);
 /// The port the laptop (this computer) is on.
 const LAPTOP: usize = 0;
+/// How much more the laptop draws with the processor fully loaded.
+const LAPTOP_RISE: f64 = 7.5;
+/// The demo computer: on mains power, battery charging.
+const DEMO_POWER: PowerState = PowerState {
+    ac_online: Some(true),
+    battery_external: Some(true),
+    battery_percent: Some(76),
+};
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 /// The laptop's port as a load test two minutes ago found it.
 fn demo_match() -> ThisComputer {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     ThisComputer {
         port: LAPTOP,
         percent: 96,
         steps_risen: 3,
-        checked_at: now.saturating_sub(120),
+        checked_at: unix_now().saturating_sub(120),
     }
 }
 
@@ -141,9 +160,10 @@ fn wobble(t: f64, period: f64, phase: f64) -> f64 {
 }
 
 /// The laptop's draw at `t` seconds since the demo started: 45–65 W, with
-/// small variation and now and then a busier spell.
+/// small variation and now and then a busier spell (none in the first 40 s,
+/// where the `detect` scenario's load test runs).
 fn laptop_w(t: f64) -> f64 {
-    let busy = if (t / 97.0).rem_euclid(1.0) < 0.12 {
+    let busy = if (0.5..0.62).contains(&(t / 97.0).rem_euclid(1.0)) {
         5.5
     } else {
         0.0
@@ -186,11 +206,15 @@ fn caps(st: &Status) -> Option<[u8; PORT_COUNT]> {
     (st.charging_mode == Some(CustomPower::MODE)).then_some(g.watts)
 }
 
-/// The port readings at `t` for the switches and limits in `st`.
-fn ports(t: f64, st: &Status) -> [Option<PortReading>; PORT_COUNT] {
+/// The port readings at `t` for the switches and limits in `st`; `load`
+/// (0..=1) is how much of the last second the processor was busy.
+fn ports(t: f64, st: &Status, load: f64) -> [Option<PortReading>; PORT_COUNT] {
     let caps = caps(st);
     let want = [
-        (laptop_w(t), 20.0 + 0.04 * wobble(t, 5.0, 0.0)),
+        (
+            laptop_w(t) + LAPTOP_RISE * load,
+            20.0 + 0.04 * wobble(t, 5.0, 0.0),
+        ),
         (phone_w(t), 9.0 + 0.03 * wobble(t, 4.0, 1.0)),
         (0.0, 0.0),
     ];
@@ -290,6 +314,9 @@ struct Session {
     travel: Controller,
     travel_shown: Option<TravelView>,
     this_computer: Option<ThisComputer>,
+    /// The real detector, deciding from the simulated load test.
+    detector: Detector,
+    run: Option<Run>,
 }
 
 struct Demo {
@@ -465,14 +492,22 @@ impl Demo {
             Cmd::SetDetectThisComputer(on) => {
                 self.state.prefs.detect_this_computer = on;
                 self.state_changed();
-                self.show_placement(if on {
-                    Placement::Port(demo_match())
-                } else {
-                    Placement::Off
-                });
+                if let Some(s) = self.session.as_mut() {
+                    let a = s.detector.set_enabled(on);
+                    self.apply(a, 1);
+                    if on {
+                        self.check();
+                    }
+                }
             }
-            Cmd::CheckThisComputer => self.show_placement(Placement::Port(demo_match())),
-            Cmd::CancelDetection | Cmd::ForgetThisComputer { .. } => {}
+            Cmd::CheckThisComputer => self.check(),
+            Cmd::CancelDetection => {
+                if let Some(s) = self.session.as_mut() {
+                    let a = s.detector.on_cancel();
+                    self.apply(a, 1);
+                }
+            }
+            Cmd::ForgetThisComputer { .. } => {}
             Cmd::SetShowHistory(on) => {
                 self.state.prefs.show_history = on;
                 self.state_changed();
@@ -533,10 +568,11 @@ impl Demo {
             mode: 0,
             ab: USER_PROFILE.to_vec(),
         });
-        let placement = if self.state.prefs.detect_this_computer {
-            Placement::Port(demo_match())
-        } else {
-            Placement::Off
+        let detect = self.state.prefs.detect_this_computer;
+        let placement = match (detect, self.scenario) {
+            (false, _) => Placement::Off,
+            (true, Scenario::Detect) => Placement::Unknown,
+            (true, _) => Placement::Port(demo_match()),
         };
         let this_computer = placement.port();
         self.session = Some(Session {
@@ -545,6 +581,8 @@ impl Demo {
             travel: Controller::new(config, saved),
             travel_shown: None,
             this_computer,
+            detector: Detector::new(detect, this_computer),
+            run: None,
         });
         self.charger(ChargerEvent::Progress("Connecting…".into()));
         self.charger(ChargerEvent::Connected {
@@ -552,15 +590,50 @@ impl Demo {
         });
         self.backfill();
         self.charger(ChargerEvent::ThisComputer(placement));
+        if detect && self.scenario == Scenario::Detect {
+            self.check();
+        }
         self.tick();
     }
 
-    fn show_placement(&mut self, p: Placement) {
+    /// Run the load test, as Check Again does.
+    fn check(&mut self) {
         if let Some(s) = self.session.as_mut() {
-            s.this_computer = p.port();
-            self.charger(ChargerEvent::ThisComputer(p));
-            self.step_travel();
+            let a = s.detector.check_now(&DEMO_POWER, Instant::now());
+            self.apply(a, 1);
         }
+    }
+
+    /// Act on what the detector decided, as the real session does.
+    /// `attempt`: the attempt number a test started now would have.
+    fn apply(&mut self, a: Action, attempt: u8) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let mut events = Vec::new();
+        match a {
+            Action::Nothing => {}
+            Action::Show(p) => {
+                if let Some(r) = s.run.as_mut() {
+                    if r.cancel(now) {
+                        events.push(ChargerEvent::LoadTest(Box::new(r.view(now))));
+                    }
+                }
+                s.this_computer = p.port();
+                events.push(ChargerEvent::ThisComputer(p));
+            }
+            Action::Test => {
+                let run = Run::new(now, attempt);
+                events.push(ChargerEvent::LoadTest(Box::new(run.view(now))));
+                events.push(ChargerEvent::ThisComputer(Placement::Checking));
+                s.run = Some(run);
+            }
+        }
+        for e in events {
+            self.charger(e);
+        }
+        self.step_travel();
     }
 
     fn end_session(&mut self) {
@@ -578,7 +651,7 @@ impl Demo {
             .rev()
             .map(|age| {
                 let mut st = s.status.clone();
-                st.ports = ports(now - age as f64, &st);
+                st.ports = ports(now - age as f64, &st, 0.0);
                 (Duration::from_secs(age), Box::new(st))
             })
             .collect();
@@ -591,16 +664,44 @@ impl Demo {
         }
     }
 
-    /// One second passed: new readings, and travel mode's next step.
+    /// One second passed: the load test's next step, new readings, and
+    /// travel mode's next step.
     fn tick(&mut self) {
         let t = self.t();
+        let now = Instant::now();
         let Some(s) = self.session.as_mut() else {
             return;
         };
-        s.status.ports = ports(t, &s.status);
+        let mut events = Vec::new();
+        let mut finished = None;
+        let mut load = 0.0;
+        if let Some(r) = s.run.as_mut() {
+            let step = r.tick(now);
+            if let Some(Step::Finished(o)) = step {
+                finished = Some((o, r.scores(), r.attempt() + 1));
+            }
+            // The laptop's draw follows the simulated load, as the
+            // charger's reading over the last second would.
+            load = load_test::load_share(r.intervals(), r.secs(now));
+        }
+        s.status.ports = ports(t, &s.status, load);
         s.status.device_time = Some(t as u32);
+        if let Some(r) = s.run.as_mut().filter(|r| r.active()) {
+            r.push(now, load_test::sample(&s.status));
+        }
+        if let Some(r) = s.run.as_ref().filter(|r| r.active() || finished.is_some()) {
+            events.push(ChargerEvent::LoadTest(Box::new(r.view(now))));
+        }
+        let action = finished
+            .map(|(o, scores, next)| (s.detector.on_result(o, &scores, now, unix_now()), next));
         self.send_status();
-        self.step_travel();
+        for e in events {
+            self.charger(e);
+        }
+        match action {
+            Some((a, next)) => self.apply(a, next),
+            None => self.step_travel(),
+        }
     }
 
     fn step_travel(&mut self) {
@@ -662,11 +763,38 @@ mod tests {
             assert!((45.0..=65.0).contains(&l), "{t}: laptop {l}");
             let p = phone_w(t);
             assert!((5.0..=19.0).contains(&p), "{t}: phone {p}");
-            let r = ports(t, &st);
+            let r = ports(t, &st, 0.0);
             assert!(r[0].unwrap().active() && r[1].unwrap().active());
             assert!(!r[2].unwrap().active(), "C3 is idle");
         }
         assert!(phone_w(0.0) < phone_w(-300.0), "the phone tapers");
+        assert_eq!(Scenario::parse("detect"), Some(Scenario::Detect));
+    }
+
+    /// The simulated load test, ticked at 1 Hz as the demo does, finds the
+    /// laptop on C1 with the real scoring, and nothing else.
+    #[test]
+    fn simulated_load_test_finds_the_laptop() {
+        let st = initial_status(Scenario::Desk, TravelLimits::default());
+        let t0 = Instant::now();
+        let mut r = Run::new(t0, 1);
+        let mut outcome = None;
+        for i in 0..30u32 {
+            let now = t0 + Duration::from_secs(u64::from(i)) + Duration::from_millis(3);
+            if let Some(Step::Finished(o)) = r.tick(now) {
+                outcome = Some(o);
+                break;
+            }
+            let load = load_test::load_share(r.intervals(), r.secs(now));
+            let mut s = st.clone();
+            s.ports = ports(0.5 + f64::from(i), &s, load);
+            r.push(now, load_test::sample(&s));
+        }
+        assert_eq!(outcome, Some(load_test::Outcome::Port(LAPTOP)));
+        let scores = r.scores();
+        assert!(scores[LAPTOP].percent() >= 90, "{:?}", scores[LAPTOP]);
+        assert!(scores[1].percent() < 20, "{:?}", scores[1]);
+        assert!(scores[2].idle);
     }
 
     #[test]
@@ -678,7 +806,7 @@ mod tests {
         let st = initial_status(Scenario::Travel, limits);
         assert_eq!(caps(&st), Some([45, 20, 0]));
         for t in 0..600 {
-            let r = ports(f64::from(t), &st);
+            let r = ports(f64::from(t), &st, 1.0);
             let total: f64 = r.iter().flatten().map(PortReading::watts).sum();
             assert!(r[0].unwrap().watts() < 45.0);
             assert!(total <= 65.0, "{t}: {total}");
@@ -695,7 +823,7 @@ mod tests {
             }),
         );
         let mut st = st;
-        st.ports = ports(0.0, &st);
+        st.ports = ports(0.0, &st, 0.0);
         assert_eq!(c.step(&st, Some(LAPTOP), Instant::now()), None);
         assert_eq!(*c.phase(), travel::Phase::Applied);
     }
@@ -706,7 +834,7 @@ mod tests {
         let port = prime_proto::settings::Port::new(1).unwrap();
         apply(&mut st, &Write::PortSwitch { port, on: false });
         assert!(!st.controls[1].unwrap().on);
-        assert!(!ports(0.0, &st)[1].unwrap().active());
+        assert!(!ports(0.0, &st, 0.0)[1].unwrap().active());
         apply(&mut st, &Write::AutoRotate(false));
         assert_eq!(st.auto_rotate, Some(false));
         let c = CustomPower::new(CustomPower::MODE, [30, 15, 0]).unwrap();

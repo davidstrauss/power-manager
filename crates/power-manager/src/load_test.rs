@@ -46,6 +46,8 @@ pub const MIN_RISE_WATTS: f64 = 5.0;
 pub const MIN_STEP_WATTS: f64 = 2.5;
 /// ... and by at least this many times its noise.
 pub const STEP_NOISE_FACTOR: f64 = 2.0;
+/// Ticks this early still count as on time (timer jitter).
+const SLACK: f64 = 0.05;
 /// Readings under this are an idle port.
 pub const IDLE_WATTS: f64 = 0.5;
 /// The confidence a port needs to be labelled "This Computer".
@@ -56,13 +58,6 @@ pub const RIVAL_AT: f64 = 0.50;
 /// The whole schedule from the first step's start, in seconds.
 pub fn schedule_secs() -> f64 {
     STEPS as f64 * (STEP_ON + STEP_OFF).as_secs_f64()
-}
-
-/// Whether the schedule has the load on `secs` after the first step began.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn scheduled_on(secs: f64) -> bool {
-    let period = (STEP_ON + STEP_OFF).as_secs_f64();
-    secs >= 0.0 && secs < schedule_secs() && secs.rem_euclid(period) < STEP_ON.as_secs_f64()
 }
 
 /// Per-port power in watts at one moment.
@@ -231,9 +226,8 @@ pub fn steps_text(risen: usize) -> String {
     }
 }
 
-/// One port's score for people: "96% match: rose 8.1 W with all 3 load
-/// steps", "idle", "no reading".
-#[cfg_attr(not(test), allow(dead_code))]
+/// One port's score for people: "C1: 96% match, +8.1 W with the load, rose
+/// with all 3 load steps", "C3: idle", "C2: no reading".
 pub fn score_text(port: usize, s: &PortScore) -> String {
     let name = PORT_NAMES[port];
     if s.readings == 0 {
@@ -246,10 +240,10 @@ pub fn score_text(port: usize, s: &PortScore) -> String {
     if s.steps_seen == 0 {
         return format!("{name}: {}% match so far", s.percent());
     }
-    let what = if rise >= 0.05 && s.steps_risen > 0 {
-        format!("rose {rise:.1} W, {}", steps_text(s.steps_risen))
+    let what = if s.steps_risen > 0 {
+        format!("{rise:+.1} W with the load, {}", steps_text(s.steps_risen))
     } else {
-        format!("changed {rise:+.1} W, {}", steps_text(s.steps_risen))
+        format!("{rise:+.1} W, {}", steps_text(0))
     };
     format!("{name}: {}% match, {what}", s.percent())
 }
@@ -285,7 +279,6 @@ pub struct Run {
     samples: Vec<(f64, Sample)>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Run {
     /// A test whose lead-in starts `now`.
     pub fn new(now: Instant, attempt: u8) -> Run {
@@ -302,6 +295,7 @@ impl Run {
         self.attempt
     }
 
+    #[cfg(test)]
     pub fn stage(&self) -> Stage {
         self.stage
     }
@@ -328,6 +322,7 @@ impl Run {
         &self.intervals
     }
 
+    #[cfg(test)]
     pub fn samples(&self) -> &[(f64, Sample)] {
         &self.samples
     }
@@ -349,7 +344,7 @@ impl Run {
         match self.stage {
             Stage::Starting => {
                 let late = self.secs(now);
-                if late < 0.0 {
+                if late < -SLACK {
                     return None;
                 }
                 // Count from when the load really started.
@@ -363,7 +358,7 @@ impl Run {
             }
             Stage::Running => {
                 let secs = self.secs(now);
-                if secs >= schedule_secs() {
+                if secs >= schedule_secs() - SLACK {
                     self.end_load(secs);
                     let o = decide(&self.scores());
                     self.stage = Stage::Done(o);
@@ -374,12 +369,12 @@ impl Run {
                 let period = (STEP_ON + STEP_OFF).as_secs_f64();
                 let on = self.load_on();
                 let started = self.intervals.last().map_or(0.0, |i| i.0);
-                if on && secs - started >= STEP_ON.as_secs_f64() {
+                if on && secs - started >= STEP_ON.as_secs_f64() - SLACK {
                     self.end_load(secs);
                     return Some(Step::LoadOff);
                 }
                 let next = self.intervals.len() as f64 * period;
-                if !on && self.intervals.len() < STEPS && secs >= next {
+                if !on && self.intervals.len() < STEPS && secs >= next - SLACK {
                     self.intervals.push((secs, None));
                     return Some(Step::LoadOn);
                 }
@@ -404,6 +399,220 @@ impl Run {
         self.end_load(secs);
         self.stage = Stage::Cancelled;
         true
+    }
+}
+
+/// A test as the user sees it: the schedule, the load as it ran, every
+/// reading and the scores, at one moment. Only real readings are in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunView {
+    pub attempt: u8,
+    pub stage: Stage,
+    /// Seconds from the first step's start (negative in the lead-in).
+    pub now: f64,
+    pub intervals: Vec<Interval>,
+    pub samples: Vec<(f64, Sample)>,
+    pub scores: [PortScore; PORT_COUNT],
+}
+
+impl Run {
+    pub fn view(&self, now: Instant) -> RunView {
+        RunView {
+            attempt: self.attempt,
+            stage: self.stage,
+            now: self.secs(now),
+            intervals: self.intervals.clone(),
+            samples: self.samples.clone(),
+            scores: self.scores(),
+        }
+    }
+}
+
+impl RunView {
+    pub fn active(&self) -> bool {
+        matches!(self.stage, Stage::Starting | Stage::Running)
+    }
+
+    pub fn load_on(&self) -> bool {
+        self.intervals.last().is_some_and(|i| i.1.is_none())
+    }
+
+    /// A first try that found two ports: the session runs it once more.
+    pub fn retries(&self) -> bool {
+        self.attempt == 1 && matches!(self.stage, Stage::Done(Outcome::Several(..)))
+    }
+
+    /// The matched port, once the test found one.
+    pub fn matched(&self) -> Option<usize> {
+        match self.stage {
+            Stage::Done(Outcome::Port(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Each port's watts relative to its own mean before the first step
+    /// (its first reading when there is none), for the chart.
+    pub fn changes(&self, port: usize) -> Vec<(f64, f64)> {
+        let before: Vec<f64> = self
+            .samples
+            .iter()
+            .filter(|(t, _)| *t < 0.0)
+            .filter_map(|(_, s)| s[port])
+            .collect();
+        let base = mean(&before).or_else(|| self.samples.iter().find_map(|(_, s)| s[port]));
+        let Some(base) = base else {
+            return Vec::new();
+        };
+        self.samples
+            .iter()
+            .filter_map(|(t, s)| s[port].map(|w| (*t, w - base)))
+            .collect()
+    }
+
+    /// The steps still to come while the test runs, as scheduled.
+    pub fn upcoming(&self) -> Vec<(f64, f64)> {
+        if !self.active() {
+            return Vec::new();
+        }
+        let period = (STEP_ON + STEP_OFF).as_secs_f64();
+        (self.intervals.len()..STEPS)
+            .map(|k| {
+                let s = k as f64 * period;
+                (s, s + STEP_ON.as_secs_f64())
+            })
+            .collect()
+    }
+
+    /// The step under way or last finished (1-based), and whether the load
+    /// is on.
+    fn step(&self) -> (usize, bool) {
+        (self.intervals.len().max(1), self.load_on())
+    }
+
+    /// The banner while a test runs.
+    pub fn banner(&self) -> String {
+        let lead = "Finding which port powers this computer";
+        let tail = "Fans may spin up.";
+        match self.stage {
+            Stage::Starting => {
+                let s = (-self.now).ceil().max(1.0) as u64;
+                format!(
+                    "{lead}: the processor will be busy in {STEPS} short steps, starting in \
+                     {s} s. {tail}"
+                )
+            }
+            Stage::Running => match self.step() {
+                (n, true) => format!("{lead}: processor busy, step {n} of {STEPS}. {tail}"),
+                (n, false) => format!("{lead}: resting after step {n} of {STEPS}. {tail}"),
+            },
+            Stage::Done(_) | Stage::Cancelled => String::new(),
+        }
+    }
+
+    /// The status row's title.
+    pub fn headline(&self) -> String {
+        match self.stage {
+            Stage::Starting if self.attempt > 1 => "Trying once more".into(),
+            Stage::Starting => "Starting".into(),
+            Stage::Running => match self.step() {
+                (n, true) => format!("Step {n} of {STEPS}: processor busy"),
+                (n, false) => format!("Step {n} of {STEPS} done: resting"),
+            },
+            Stage::Done(Outcome::Port(p)) => format!(
+                "{} powers this computer · {}% match",
+                PORT_NAMES[p],
+                self.scores[p].percent()
+            ),
+            Stage::Done(_) => "Not detected".into(),
+            Stage::Cancelled => "Cancelled: not detected".into(),
+        }
+    }
+
+    /// The status row's sentence.
+    pub fn detail(&self) -> String {
+        match self.stage {
+            Stage::Starting if self.attempt > 1 => {
+                "Two ports changed with the load, so it runs the steps once more.".into()
+            }
+            Stage::Starting => {
+                "Reading each port's power before the load starts. Cancel stops it at once.".into()
+            }
+            Stage::Running => {
+                "Each port's power is compared with the load as it runs. Cancel stops it at once."
+                    .into()
+            }
+            Stage::Done(Outcome::Port(p)) => {
+                let s = &self.scores[p];
+                format!(
+                    "Its power rose {:.1} W with the load and fell back after; it {}.",
+                    s.rise.unwrap_or(0.0),
+                    steps_text(s.steps_risen)
+                )
+            }
+            Stage::Done(Outcome::Several(a, b)) => format!(
+                "{} and {} both changed with the load, so it can't tell which is this computer.",
+                PORT_NAMES[a], PORT_NAMES[b]
+            ),
+            Stage::Done(Outcome::NoMatch(Some(p))) if self.scores[p].percent() >= 10 => format!(
+                "Best match {}, {}%: too weak to tell.",
+                PORT_NAMES[p],
+                self.scores[p].percent()
+            ),
+            Stage::Done(Outcome::NoMatch(_)) => "No port changed with the load. If this computer \
+                                                 is on another charger, or already draws all the \
+                                                 power its port offers, the load doesn't show \
+                                                 here."
+                .into(),
+            Stage::Cancelled => "The processor load stopped at once. No port is labelled.".into(),
+        }
+    }
+
+    /// The chart's text description, with every port's score.
+    pub fn description(&self) -> String {
+        let mut parts = vec![format!(
+            "Load test chart: {STEPS} steps of {} s with the processor busy, each port's change \
+             in power since before the test.",
+            STEP_ON.as_secs()
+        )];
+        if self.active() {
+            let (n, on) = self.step();
+            parts.push(if self.stage == Stage::Starting {
+                "Not started yet.".into()
+            } else if on {
+                format!("Step {n} running.")
+            } else {
+                format!("Resting after step {n}.")
+            });
+        }
+        let matched = self.matched();
+        for (p, s) in self.scores.iter().enumerate() {
+            let t = score_text(p, s);
+            parts.push(if matched == Some(p) {
+                format!(
+                    "{} matched: {}.",
+                    PORT_NAMES[p],
+                    &t[PORT_NAMES[p].len() + 2..]
+                )
+            } else {
+                format!("{t}.")
+            });
+        }
+        parts.join(" ")
+    }
+
+    /// What to announce when the test starts or ends.
+    pub fn announcement(&self) -> String {
+        match self.stage {
+            Stage::Starting => format!(
+                "Finding which port powers this computer. The processor will be busy for a few \
+                 seconds, in {STEPS} steps; fans may spin up. Cancel is in the banner at the top \
+                 of the charger page."
+            ),
+            Stage::Running => String::new(),
+            Stage::Done(_) | Stage::Cancelled => {
+                format!("{}. {}", self.headline(), self.detail())
+            }
+        }
     }
 }
 
@@ -496,8 +705,6 @@ pub(crate) mod tests {
     #[test]
     fn schedule() {
         assert_eq!(schedule_secs(), 15.0);
-        assert!(scheduled_on(0.0) && scheduled_on(1.9) && !scheduled_on(2.0));
-        assert!(scheduled_on(5.5) && !scheduled_on(14.0) && !scheduled_on(-1.0));
         let iv = planned();
         assert_eq!(load_share(&iv, 1.0), 1.0);
         assert!((load_share(&iv, 0.3) - 0.3).abs() < 1e-9);
@@ -527,7 +734,7 @@ pub(crate) mod tests {
         assert_eq!(
             score_text(0, &s[0]),
             format!(
-                "C1: {}% match, rose {:.1} W, rose with all 3 load steps",
+                "C1: {}% match, +{:.1} W with the load, rose with all 3 load steps",
                 s[0].percent(),
                 s[0].rise.unwrap()
             )
@@ -668,5 +875,81 @@ pub(crate) mod tests {
         }
         assert_eq!(last, Some(Step::Finished(Outcome::Port(1))));
         assert_eq!(r.stage(), Stage::Done(Outcome::Port(1)));
+    }
+
+    /// What the banner, the status row and the chart's description say as
+    /// a test goes on.
+    #[test]
+    fn view_texts() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut r = Run::new(t0, 1);
+        let v = r.view(at(0.5));
+        assert!(v.active() && v.matched().is_none());
+        assert!(
+            v.banner().contains("starting in 3 s. Fans may spin up."),
+            "{}",
+            v.banner()
+        );
+        assert_eq!(v.headline(), "Starting");
+        assert!(v.announcement().contains("Cancel is in the banner"));
+        assert_eq!(v.upcoming().len(), STEPS);
+        for i in 0..3 {
+            let t = at(0.3 + f64::from(i));
+            r.push(t, [Some(52.0), Some(16.0), Some(0.0)]);
+        }
+        r.tick(at(3.0));
+        let v = r.view(at(3.5));
+        assert!(v.banner().contains("processor busy, step 1 of 3"));
+        assert_eq!(v.headline(), "Step 1 of 3: processor busy");
+        assert!(v.description().contains("Step 1 running."));
+        assert_eq!(v.upcoming().len(), 2);
+        // Changes are against each port's own readings before the test.
+        r.push(at(4.3), [Some(60.0), Some(16.0), Some(0.0)]);
+        let c = r.view(at(4.4)).changes(0);
+        assert_eq!(c.len(), 4);
+        assert!((c[3].1 - 8.0).abs() < 1e-9 && c[0].1.abs() < 1e-9);
+        r.tick(at(5.0));
+        assert!(r.view(at(5.1)).banner().contains("resting after step 1"));
+
+        // A finished match names the port, its score and its evidence.
+        let s = trace(|p, x, _| Some([50.0 + 9.0 * x, 16.0, 0.0][p]));
+        let mut v = RunView {
+            attempt: 1,
+            stage: Stage::Done(Outcome::Port(0)),
+            now: 15.0,
+            intervals: planned(),
+            scores: score(&s, &planned()),
+            samples: s,
+        };
+        let pct = v.scores[0].percent();
+        assert_eq!(
+            v.headline(),
+            format!("C1 powers this computer · {pct}% match")
+        );
+        assert!(v.detail().contains("rose with all 3 load steps"));
+        assert!(v.banner().is_empty() && v.upcoming().is_empty());
+        let d = v.description();
+        assert!(
+            d.contains(&format!("C1 matched: {pct}% match, +9.0 W with the load")),
+            "{d}"
+        );
+        assert!(
+            d.contains("C2: 0% match") && d.ends_with("C3: idle."),
+            "{d}"
+        );
+        assert!(v.announcement().starts_with("C1 powers this computer"));
+        v.stage = Stage::Done(Outcome::NoMatch(None));
+        assert!(v.detail().starts_with("No port changed with the load"));
+        v.stage = Stage::Done(Outcome::Several(0, 2));
+        assert!(v.detail().starts_with("C1 and C3 both changed"));
+        assert!(v.retries(), "a first try is run again");
+        v.attempt = 2;
+        assert!(!v.retries());
+        v.stage = Stage::Cancelled;
+        assert_eq!(v.headline(), "Cancelled: not detected");
+        v.stage = Stage::Starting;
+        v.attempt = 2;
+        assert_eq!(v.headline(), "Trying once more");
     }
 }

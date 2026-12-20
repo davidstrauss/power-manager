@@ -33,7 +33,25 @@ const DARK: [u32; 3] = [0x62a0ea, 0xe66100, 0x26a269];
 const DASHES: [&[f32]; SERIES] = [&[], &[7.0, 4.0], &[0.1, 4.5], &[9.0, 3.0, 1.5, 3.0]];
 
 const LINE_W: f32 = 2.0;
-const KEY_W: f32 = 20.0;
+pub(super) const KEY_W: f32 = 20.0;
+
+/// A port's line colour in the current style (shared with the load test
+/// chart, so a port looks the same in both).
+pub(super) fn port_color(port: usize) -> gdk::RGBA {
+    let palette = if adw::StyleManager::default().is_dark() {
+        DARK
+    } else {
+        LIGHT
+    };
+    rgb(palette[port])
+}
+
+/// A port's line: its width and dash pattern, as in the history chart.
+pub(super) fn port_stroke(port: usize, width: f32) -> gsk::Stroke {
+    let s = stroke(port);
+    s.set_line_width(width);
+    s
+}
 
 fn rgb(hex: u32) -> gdk::RGBA {
     gdk::RGBA::new(
