@@ -23,6 +23,7 @@ Development host: Fedora Silverblue. Anything run on the host is a Flatpak or a 
   - charger list; live per-port V/A/W, total power and firmware version; brightness control;
   - error states, and accessible names on all controls and live values;
   - automatic "This computer" port detection: a passive check, then a CPU load pulse; cached per charger and port; switch in Preferences. Not yet confirmed on hardware.
+- **Demo mode and screenshots:** a hidden `--demo` switch (or `POWER_MANAGER_DEMO=1`; `travel` for travel mode on) runs the app against a fake backend: one made-up A2687, a fake account, live readings and a pre-filled 10-minute history. It touches no Bluetooth, keyring, network, NetworkManager or saved settings. `task app:screenshots` uses it to regenerate [screenshots/](screenshots/) headless on Broadway, for the README and the AppStream metainfo.
 
 ## Approved
 
