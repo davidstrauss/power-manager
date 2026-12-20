@@ -4,6 +4,7 @@ mod backend;
 mod config;
 mod model;
 mod store;
+mod this_computer;
 mod ui;
 
 use adw::prelude::*;

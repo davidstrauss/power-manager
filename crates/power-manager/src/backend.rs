@@ -2,8 +2,9 @@
 //! keyring work. The UI sends [`Cmd`]s and receives [`Event`]s; nothing here
 //! touches GTK.
 
-use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger};
-use crate::store::{self, AccountSession, AccountSummary, AppState};
+use crate::model::{AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer};
+use crate::store::{self, AccountSession, AccountSummary, AppState, CachedPort};
+use crate::this_computer::{self, Action, Detector, Sample};
 use anker_cloud::{AnkerClient, ClientInfo, Region};
 use prime_ble::allowlist::Entry;
 use prime_ble::{Allowlist, ConnectOptions, Session};
@@ -11,7 +12,8 @@ use prime_proto::a2687::Status;
 use prime_proto::frame::FUNCTION_TELEMETRY;
 use prime_proto::opcodes::{BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
 use prime_proto::requests::{self, Brightness, StatusBody};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -77,6 +79,11 @@ pub enum Cmd {
     Disconnect,
     SetBrightness(u8),
     SetDetectThisComputer(bool),
+    /// From a session: a confirmed "this computer" port for a charger.
+    RememberThisComputer {
+        key: String,
+        port: CachedPort,
+    },
 }
 
 #[derive(Debug)]
@@ -112,6 +119,8 @@ pub enum ChargerEvent {
     Status(Box<Status>),
     /// The charger acknowledged a brightness write (`true` = success status).
     BrightnessAck(bool),
+    /// Which port powers this computer (`None`: unknown or none).
+    ThisComputer(Option<ThisComputer>),
     Ended(EndReason),
 }
 
@@ -121,6 +130,7 @@ pub type EventTx = async_channel::Sender<Event>;
 pub fn spawn() -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = async_channel::unbounded();
+    let own_tx = cmd_tx.clone();
     std::thread::Builder::new()
         .name("backend".into())
         .spawn(move || {
@@ -129,7 +139,7 @@ pub fn spawn() -> (mpsc::UnboundedSender<Cmd>, async_channel::Receiver<Event>) {
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            rt.block_on(Backend::new(ev_tx).run(cmd_rx));
+            rt.block_on(Backend::new(ev_tx, own_tx).run(cmd_rx));
         })
         .expect("backend thread");
     (cmd_tx, ev_rx)
@@ -144,6 +154,7 @@ fn now_secs() -> u32 {
 
 enum SessCmd {
     Brightness(u8),
+    Detect(bool),
     Close,
 }
 
@@ -152,8 +163,17 @@ struct Running {
     task: JoinHandle<()>,
 }
 
+/// What a session needs for "this computer" detection.
+struct DetectSetup {
+    enabled: bool,
+    cache: BTreeMap<String, CachedPort>,
+    /// Sends [`Cmd::RememberThisComputer`] back to the backend.
+    cmd: mpsc::UnboundedSender<Cmd>,
+}
+
 struct Backend {
     ev: EventTx,
+    own: mpsc::UnboundedSender<Cmd>,
     dir: PathBuf,
     state: AppState,
     account: Option<AccountSession>,
@@ -162,10 +182,11 @@ struct Backend {
 }
 
 impl Backend {
-    fn new(ev: EventTx) -> Self {
+    fn new(ev: EventTx, own: mpsc::UnboundedSender<Cmd>) -> Self {
         let dir = store::config_dir();
         Backend {
             ev,
+            own,
             state: store::load_state(&dir),
             dir,
             account: None,
@@ -294,6 +315,15 @@ impl Backend {
             Cmd::SetDetectThisComputer(on) => {
                 self.state.prefs.detect_this_computer = on;
                 self.save_state();
+                if let Some(r) = &self.session {
+                    let _ = r.tx.send(SessCmd::Detect(on));
+                }
+            }
+            Cmd::RememberThisComputer { key, port } => {
+                if self.state.this_computer.get(&key) != Some(&port) {
+                    self.state.this_computer.insert(key, port);
+                    self.save_state();
+                }
             }
         }
     }
@@ -353,7 +383,12 @@ impl Backend {
             self.save_state();
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_session(addr, user_id, pair, rx, send));
+        let detect = DetectSetup {
+            enabled: self.state.prefs.detect_this_computer,
+            cache: self.state.this_computer.clone(),
+            cmd: self.own.clone(),
+        };
+        let task = tokio::spawn(run_session(addr, user_id, pair, detect, rx, send));
         self.session = Some(Running { tx, task });
     }
 }
@@ -526,10 +561,108 @@ async fn poll(s: &Session, user_id: &str) -> Result<(), prime_ble::Error> {
     .await
 }
 
+/// "This computer" detection during one session.
+struct Detection {
+    detector: Detector,
+    key: String,
+    cmd: mpsc::UnboundedSender<Cmd>,
+    samples: VecDeque<(std::time::Instant, Sample)>,
+    pulse_started: Option<std::time::Instant>,
+}
+
+/// Samples kept for the pulse baseline and its aftermath.
+const SAMPLE_WINDOW: Duration = Duration::from_secs(20);
+
+impl Detection {
+    fn new(setup: DetectSetup, key: String) -> Self {
+        let cached = setup.cache.get(&key).map(|c| ThisComputer {
+            port: c.port,
+            confirmed: c.confirmed,
+        });
+        Detection {
+            detector: Detector::new(setup.enabled, cached),
+            key,
+            cmd: setup.cmd,
+            samples: VecDeque::new(),
+            pulse_started: None,
+        }
+    }
+
+    fn apply(&mut self, a: Action, send: &impl Fn(ChargerEvent)) {
+        match a {
+            Action::Nothing => {}
+            Action::Show(v) => {
+                if let Some(t) = v.filter(|t| t.confirmed) {
+                    let _ = self.cmd.send(Cmd::RememberThisComputer {
+                        key: self.key.clone(),
+                        port: CachedPort {
+                            port: t.port,
+                            confirmed: true,
+                        },
+                    });
+                }
+                send(ChargerEvent::ThisComputer(v));
+            }
+            Action::Pulse => {
+                this_computer::load_pulse(this_computer::PULSE);
+                self.pulse_started = Some(std::time::Instant::now());
+            }
+        }
+    }
+
+    fn on_status(&mut self, status: &Status, send: &impl Fn(ChargerEvent)) {
+        let now = std::time::Instant::now();
+        self.samples.push_back((now, this_computer::sample(status)));
+        while self
+            .samples
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > SAMPLE_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+        let power = this_computer::read_power(Path::new("/sys/class/power_supply"));
+        let a = self.detector.on_status(status, &power, now);
+        self.apply(a, send);
+    }
+
+    /// Finish a pulse once its aftermath has been seen.
+    fn tick(&mut self, send: &impl Fn(ChargerEvent)) {
+        let Some(start) = self.pulse_started else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now.duration_since(start) < this_computer::PULSE + this_computer::SETTLE {
+            return;
+        }
+        self.pulse_started = None;
+        let rel: Vec<(f64, Sample)> = self
+            .samples
+            .iter()
+            .map(|(t, s)| {
+                let secs = if *t >= start {
+                    t.duration_since(start).as_secs_f64()
+                } else {
+                    -start.duration_since(*t).as_secs_f64()
+                };
+                (secs, *s)
+            })
+            .collect();
+        let c = this_computer::correlate(&rel, this_computer::PULSE.as_secs_f64());
+        let a = self.detector.on_pulse(c, now);
+        self.apply(a, send);
+    }
+
+    fn set_enabled(&mut self, on: bool, send: &impl Fn(ChargerEvent)) {
+        let a = self.detector.set_enabled(on);
+        self.apply(a, send);
+    }
+}
+
 async fn run_session(
     addr: prime_ble::Address,
     user_id: String,
     pairing: bool,
+    setup: DetectSetup,
     mut rx: mpsc::UnboundedReceiver<SessCmd>,
     send: impl Fn(ChargerEvent) + Send + Sync + 'static,
 ) {
@@ -551,6 +684,8 @@ async fn run_session(
     send(ChargerEvent::Connected {
         serial: s.info().serial.clone(),
     });
+    let key = s.info().serial.clone().unwrap_or_else(|| addr.to_string());
+    let mut detection = Detection::new(setup, key);
     let end = async {
         poll(&s, &user_id).await?;
         let mut status = Status::default();
@@ -569,12 +704,14 @@ async fn run_session(
                             .await?;
                         }
                     }
+                    Ok(SessCmd::Detect(on)) => detection.set_enabled(on, &send),
                     Ok(SessCmd::Close) | Err(mpsc::error::TryRecvError::Disconnected) => {
                         return Ok(EndReason::Closed)
                     }
                     Err(mpsc::error::TryRecvError::Empty) => break,
                 }
             }
+            detection.tick(&send);
             match s.recv(Duration::from_millis(250)).await? {
                 Some(i) => {
                     last_rx = Instant::now();
@@ -592,6 +729,9 @@ async fn run_session(
                     if let Some(st) = i.a2687_status() {
                         status.merge(&st);
                         send(ChargerEvent::Status(Box::new(status.clone())));
+                        if st.ports.iter().any(Option::is_some) {
+                            detection.on_status(&status, &send);
+                        }
                     }
                 }
                 None => {

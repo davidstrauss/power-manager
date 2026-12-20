@@ -594,6 +594,10 @@ impl Window {
                 imp.status.replace(Some(*s));
                 self.show_status();
             }
+            ChargerEvent::ThisComputer(v) => {
+                imp.this_computer.set(v);
+                self.show_status();
+            }
             ChargerEvent::BrightnessAck(ok) => {
                 if !ok {
                     self.toast("The charger did not accept the brightness");
