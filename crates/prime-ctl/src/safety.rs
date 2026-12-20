@@ -18,10 +18,19 @@
 //!   handshake, `02 00` and the five firmware-update requests of §7.4
 //!   ([`OTA_FLASH`]). No other subcommand can reach this list.
 //!
+//! * `screensaver upload --dry-run` with a MAC: the handshake and `02 00`
+//!   ([`SCREENSAVER_DRY_RUN`]).
+//! * `screensaver upload`: the handshake, `02 00` and the picture requests
+//!   `02 1F`, `02 20`, `02 21` ([`SCREENSAVER_UPLOAD`]).
+//! * `screensaver show`: the handshake, `02 00` and `02 1F`
+//!   ([`SCREENSAVER_SHOW`]).
+//! * `screensaver on|off` (needs `--yes`): the handshake, `02 00` and
+//!   `02 22` ([`SCREENSAVER_SWITCH`]).
+//!
 //! Never on any list: factory reset `02 01`, language `02 02`, port priority
-//! `02 05`, port timers `02 08`/`02 09`, protocol management `02 1D`,
-//! Wi-Fi provisioning and screensaver commands. The OTA requests are on
-//! [`OTA_FLASH`] only.
+//! `02 05`, port timers `02 08`/`02 09`, protocol management `02 1D` and
+//! Wi-Fi provisioning. The OTA requests are on [`OTA_FLASH`] only, the
+//! screensaver requests on the screensaver lists only.
 
 use prime_ble::allowlist::Entry;
 use prime_ble::Allowlist;
@@ -31,6 +40,7 @@ use prime_proto::opcodes::{
     SET_PORT_SWITCH, SET_SCREEN_OFF_TIME, SET_SCREEN_ORIENTATION,
 };
 use prime_proto::ota;
+use prime_proto::screensaver;
 use prime_proto::settings::Write;
 
 const fn write(opcode: u16, why: &'static str) -> Entry {
@@ -87,6 +97,32 @@ static OTA_FLASH_EXTRA: [Entry; 6] = [
     write(ota::MCU_DATA, "ota --flash: 00 64 MCU image data"),
 ];
 
+const WRITE_SELECT: Entry = write(
+    screensaver::SELECT,
+    "screensaver: 02 1F picture select (screensaver upload/show only)",
+);
+static SCREENSAVER_DRY_RUN_EXTRA: [Entry; 1] = [READ_STATUS];
+static SCREENSAVER_UPLOAD_EXTRA: [Entry; 4] = [
+    READ_STATUS,
+    WRITE_SELECT,
+    write(
+        screensaver::TRANSFER_START,
+        "screensaver upload: 02 20 picture transfer start",
+    ),
+    write(
+        screensaver::TRANSFER_DATA,
+        "screensaver upload: 02 21 picture data",
+    ),
+];
+static SCREENSAVER_SHOW_EXTRA: [Entry; 2] = [READ_STATUS, WRITE_SELECT];
+static SCREENSAVER_SWITCH_EXTRA: [Entry; 2] = [
+    READ_STATUS,
+    write(
+        screensaver::SWITCH,
+        "screensaver on/off: 02 22 (a guess; needs --yes)",
+    ),
+];
+
 pub const STATUS: Allowlist = Allowlist::new(&STATUS_EXTRA);
 pub const BRIGHTNESS: Allowlist = Allowlist::new(&BRIGHTNESS_EXTRA);
 pub const PORT: Allowlist = Allowlist::new(&PORT_EXTRA);
@@ -100,6 +136,14 @@ pub const BIND_LIST: Allowlist = Allowlist::new(&BIND_EXTRA);
 pub const OTA_DRY_RUN: Allowlist = Allowlist::new(&OTA_DRY_RUN_EXTRA);
 /// `ota --flash` only, and only after the typed confirmation.
 pub const OTA_FLASH: Allowlist = Allowlist::new(&OTA_FLASH_EXTRA);
+/// `screensaver upload --dry-run` with a charger address: read-only.
+pub const SCREENSAVER_DRY_RUN: Allowlist = Allowlist::new(&SCREENSAVER_DRY_RUN_EXTRA);
+/// `screensaver upload`: select, transfer start, data.
+pub const SCREENSAVER_UPLOAD: Allowlist = Allowlist::new(&SCREENSAVER_UPLOAD_EXTRA);
+/// `screensaver show`: select only.
+pub const SCREENSAVER_SHOW: Allowlist = Allowlist::new(&SCREENSAVER_SHOW_EXTRA);
+/// `screensaver on|off`: the guessed switch only.
+pub const SCREENSAVER_SWITCH: Allowlist = Allowlist::new(&SCREENSAVER_SWITCH_EXTRA);
 
 /// The list of a single-setting subcommand.
 pub fn for_write(w: &Write) -> Allowlist {
@@ -148,11 +192,90 @@ mod tests {
     ];
     /// Opcodes no list may contain: reset, language, port priority, timers,
     /// protocol management, OTA, Wi-Fi, screensaver.
-    const NEVER: [u16; 23] = [
+    const NEVER: [u16; 24] = [
         0x0201, 0x0202, 0x0205, 0x0208, 0x0209, 0x020C, 0x020E, 0x020F, 0x0210, 0x021D, 0x021F,
-        0x0220, 0x0221, 0x002E, 0x002F, 0x0063, 0x0064, 0x0089, 0x008A, 0x0024, 0x0300, 0x0303,
-        0xFFFF,
+        0x0220, 0x0221, 0x0222, 0x002E, 0x002F, 0x0063, 0x0064, 0x0089, 0x008A, 0x0024, 0x0300,
+        0x0303, 0xFFFF,
     ];
+    const SCREENSAVER_LISTS: [&Allowlist; 4] = [
+        &SCREENSAVER_DRY_RUN,
+        &SCREENSAVER_UPLOAD,
+        &SCREENSAVER_SHOW,
+        &SCREENSAVER_SWITCH,
+    ];
+    const FUNCTIONS: [u8; 3] = [FUNCTION_SESSION, FUNCTION_TELEMETRY, 0x11];
+
+    /// The screensaver requests a list permits (function 0x0F).
+    fn screensaver_in(list: &Allowlist) -> Vec<u16> {
+        screensaver::REQUESTS
+            .into_iter()
+            .filter(|op| ok(list, FUNCTION_TELEMETRY, *op))
+            .collect()
+    }
+
+    /// No list but the screensaver ones lets a screensaver request through,
+    /// with any function byte: not the settings lists, not bind, not OTA.
+    #[test]
+    fn only_screensaver_lists_allow_screensaver() {
+        for list in ALL.into_iter().chain([&OTA_DRY_RUN, &OTA_FLASH]) {
+            for op in screensaver::REQUESTS {
+                for f in FUNCTIONS {
+                    assert!(!ok(list, f, op), "{op:04X} fn {f:#04x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_screensaver_list_has_exactly_its_requests() {
+        use screensaver::{SELECT, SWITCH, TRANSFER_DATA, TRANSFER_START};
+        assert!(screensaver_in(&SCREENSAVER_DRY_RUN).is_empty());
+        assert_eq!(
+            screensaver_in(&SCREENSAVER_UPLOAD),
+            vec![SELECT, TRANSFER_START, TRANSFER_DATA]
+        );
+        assert_eq!(screensaver_in(&SCREENSAVER_SHOW), vec![SELECT]);
+        assert_eq!(screensaver_in(&SCREENSAVER_SWITCH), vec![SWITCH]);
+        for (list, n) in [
+            (&SCREENSAVER_DRY_RUN, 8),
+            (&SCREENSAVER_UPLOAD, 11),
+            (&SCREENSAVER_SHOW, 9),
+            (&SCREENSAVER_SWITCH, 9),
+        ] {
+            assert_eq!(list.entries().count(), n);
+        }
+    }
+
+    /// The screensaver lists add nothing else: the handshake and the status
+    /// read, no setting write, no bind, no OTA, nothing from the never-list
+    /// besides their own requests, and only with function 0x0F.
+    #[test]
+    fn screensaver_lists_add_nothing_else() {
+        for list in SCREENSAVER_LISTS {
+            for op in HANDSHAKE {
+                assert!(ok(list, FUNCTION_SESSION, op), "{op:04X}");
+            }
+            assert!(ok(list, FUNCTION_TELEMETRY, GET_ALL_INFO));
+            assert!(writes_in(list).is_empty());
+            assert!(!ok(list, FUNCTION_TELEMETRY, BIND_SUCCESS));
+            assert!(!ok(list, FUNCTION_SESSION, BIND));
+            for op in ota::REQUESTS {
+                for f in FUNCTIONS {
+                    assert!(!ok(list, f, op), "{op:04X} fn {f:#04x}");
+                }
+            }
+            let own = screensaver_in(list);
+            for op in NEVER.into_iter().filter(|op| !own.contains(op)) {
+                for f in FUNCTIONS {
+                    assert!(!ok(list, f, op), "{op:04X} fn {f:#04x}");
+                }
+            }
+            for op in own {
+                assert!(!ok(list, FUNCTION_SESSION, op), "{op:04X} with fn 0x01");
+                assert!(!ok(list, 0x11, op), "{op:04X} with fn 0x11");
+            }
+        }
+    }
 
     /// The writes a list permits, with the telemetry function byte.
     fn writes_in(list: &Allowlist) -> Vec<u16> {

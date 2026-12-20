@@ -1,13 +1,13 @@
 [package]
 name = "prime-ctl"
-description = "Minimal A2687 control CLI: status snapshot and screen brightness (plus an explicit, experimental bind)"
+description = "Minimal A2687 control CLI: status snapshot, screen brightness and explicit, experimental bind, firmware update and screensaver upload"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-prime-proto.workspace = true
+prime-proto = { workspace = true, features = ["image"] }
 prime-ble.workspace = true
 tokio.workspace = true
 clap.workspace = true
@@ -17,3 +17,4 @@ serde_json = "1"
 [dev-dependencies]
 tempfile = "3"
 hex.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }

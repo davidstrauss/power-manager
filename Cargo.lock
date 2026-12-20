@@ -2248,6 +2248,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "image",
  "prime-ble",
  "prime-proto",
  "rand 0.8.8",

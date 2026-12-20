@@ -5,12 +5,14 @@
 //! one setting and read it back; `power-cap` is an experimental custom
 //! profile write; `selftest` tries every new write and restores it.
 //! `guest-id` and `bind` support the experimental guest mode. `ota` is the
-//! firmware update (dry run by default; untested on hardware). See
-//! tools/prime-ctl/README.md.
+//! firmware update (dry run by default; untested on hardware).
+//! `screensaver` uploads and selects custom screensaver pictures
+//! (experimental; untested on hardware). See tools/prime-ctl/README.md.
 
 mod guest;
 mod ota;
 mod safety;
+mod screensaver;
 mod selftest;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -20,6 +22,7 @@ use prime_proto::account::{self, GuestIdSource};
 use prime_proto::frame::{FUNCTION_SESSION, FUNCTION_TELEMETRY};
 use prime_proto::opcodes::{BIND, BIND_SUCCESS, GET_ALL_INFO, SET_BRIGHTNESS};
 use prime_proto::requests::{self, Brightness, StatusBody};
+use prime_proto::screensaver::picture::Fit;
 use prime_proto::settings::{
     ChargingMode, Choice, CustomPower, Orientation, Port, ScreenOffTime, Write,
 };
@@ -206,7 +209,145 @@ enum Cmd {
         #[arg(long)]
         skip_module: bool,
     },
+    /// Custom screensaver pictures: upload, show, on/off. EXPERIMENTAL,
+    /// untested on hardware.
+    #[command(subcommand)]
+    Screensaver(ScreensaverCmd),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum FitArg {
+    /// Cut out the middle square (what the official app does).
+    Crop,
+    /// Keep the whole picture and fill the rest with black.
+    Letterbox,
+}
+
+impl From<FitArg> for Fit {
+    fn from(f: FitArg) -> Self {
+        match f {
+            FitArg::Crop => Fit::Crop,
+            FitArg::Letterbox => Fit::Letterbox,
+        }
+    }
+}
+
+/// Who to connect as, for subcommands whose charger address is optional.
+#[derive(clap::Args, Debug)]
+struct Who {
+    /// The Anker account ID the charger is bound to (40 hex characters).
+    #[arg(long, env = "ANKER_USER_ID")]
+    user_id: Option<String>,
+    /// Use the saved guest ID (see `guest-id`) instead of --user-id.
+    #[arg(long, conflicts_with = "user_id")]
+    guest: bool,
+    /// Print every frame sent and received.
+    #[arg(long, short)]
+    verbose: bool,
+}
+
+fn parse_crc(s: &str) -> Result<u32, String> {
+    let t = s.trim();
+    let t = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    if t.is_empty() || t.len() > 8 {
+        return Err(format!("{s:?} is not a CRC-32 (up to 8 hex digits)"));
+    }
+    u32::from_str_radix(t, 16).map_err(|_| format!("{s:?} is not a CRC-32 (hex)"))
+}
+
+#[derive(Subcommand, Debug)]
+enum ScreensaverCmd {
+    /// Convert a picture to the charger's 240x240 JPEG and upload it
+    /// (02 1F, 02 20, 02 21). --dry-run converts and checks only.
+    #[command(long_about = SCREENSAVER_UPLOAD_ABOUT)]
+    Upload {
+        /// The picture: PNG, JPEG, GIF, BMP or WebP.
+        image: PathBuf,
+        /// Charger Bluetooth address, e.g. 7C:E9:13:77:C3:64. Optional with
+        /// --dry-run: without it nothing is sent at all.
+        mac: Option<String>,
+        /// How a picture that is not square is made square.
+        #[arg(long, value_enum, default_value_t = FitArg::Crop)]
+        fit: FitArg,
+        /// Also write the converted picture here as a PNG: the JPEG that
+        /// would be sent, decoded again, to check colours and orientation.
+        #[arg(long, value_name = "FILE")]
+        preview: Option<PathBuf>,
+        /// Convert and check, upload nothing. With a MAC it connects
+        /// read-only (handshake and one status read).
+        #[arg(long)]
+        dry_run: bool,
+        /// Picture id, 1-65535 (default: from the CRC, 1000-60999).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        id: Option<u16>,
+        /// Confirm the experimental upload. Needed until one upload has
+        /// worked (recorded in the state directory).
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        who: Who,
+    },
+    /// Show a picture that is already on the charger (02 1F), by the id and
+    /// CRC that `upload` printed.
+    Show {
+        #[command(flatten)]
+        target: Target,
+        /// Picture id.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        id: u16,
+        /// CRC-32 of the picture's JPEG, in hex.
+        #[arg(long, value_parser = parse_crc)]
+        crc: u32,
+    },
+    /// GUESS: switch the custom screensaver on (02 22). No public A2687
+    /// source uses this command; needs --yes.
+    On {
+        #[command(flatten)]
+        target: Target,
+        /// Confirm sending a command whose effect on the A2687 is unknown.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// GUESS: switch the custom screensaver off (02 22). No public A2687
+    /// source uses this command; needs --yes.
+    Off {
+        #[command(flatten)]
+        target: Target,
+        /// Confirm sending a command whose effect on the A2687 is unknown.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+const SCREENSAVER_UPLOAD_ABOUT: &str = "\
+Put your own picture on the A2687's screen (protocol doc §17).
+
+EXPERIMENTAL: not yet run on this charger. The transfer follows public
+implementations, one of them tested on an A2687 with module firmware v0.0.5.2.
+It writes one of the charger's four picture slots (the oldest is replaced) and
+touches nothing else.
+
+The picture (PNG, JPEG, GIF, BMP or WebP) is turned upright per its EXIF
+orientation, made square (--fit crop: the middle square; --fit letterbox: the
+whole picture on black), scaled to 240x240 and encoded as a baseline JPEG.
+--preview FILE writes that JPEG, decoded again, as a PNG, so you can check
+colours and orientation first.
+
+  prime-ctl screensaver upload photo.jpg --dry-run --preview out.png
+  prime-ctl screensaver upload photo.jpg AA:BB:CC:DD:EE:FF --user-id ID --dry-run
+  prime-ctl screensaver upload photo.jpg AA:BB:CC:DD:EE:FF --user-id ID --yes
+
+--dry-run without an address sends nothing; with one it connects read-only
+(handshake and one status read) and reports the picture on screen (status E1)
+and the module firmware. A real upload sends 02 1F (select), 02 20 (start)
+and the 02 21 chunks, then reads status until E1 shows the new picture id.
+--yes is required until one upload has worked.
+
+Exit codes: 0 = done (the picture is on screen; dry run: it converts);
+1 = refused, failed or not confirmed; 2 = setup problem (files, Bluetooth).";
 
 const OTA_ABOUT: &str = "\
 Firmware update for the Anker A2687 over Bluetooth (protocol doc §7.4).
@@ -246,6 +387,7 @@ fn now() -> u32 {
 }
 
 /// A failure: message, exit code (1 = the charger said no, 2 = setup).
+#[derive(Debug)]
 struct Fail(String, u8);
 
 impl From<prime_ble::Error> for Fail {
@@ -902,6 +1044,39 @@ async fn main() -> ExitCode {
             })
             .await
         }
+        Cmd::Screensaver(c) => match c {
+            ScreensaverCmd::Upload {
+                image,
+                mac,
+                fit,
+                preview,
+                dry_run,
+                id,
+                yes,
+                who,
+            } => {
+                screensaver::cmd_upload(screensaver::UploadArgs {
+                    image,
+                    mac,
+                    user_id: who.user_id,
+                    guest: who.guest,
+                    verbose: who.verbose,
+                    fit: fit.into(),
+                    preview,
+                    dry_run,
+                    id,
+                    yes,
+                })
+                .await
+            }
+            ScreensaverCmd::Show { target, id, crc } => {
+                screensaver::cmd_show(target, id, crc).await
+            }
+            ScreensaverCmd::On { target, yes } => screensaver::cmd_switch(target, true, yes).await,
+            ScreensaverCmd::Off { target, yes } => {
+                screensaver::cmd_switch(target, false, yes).await
+            }
+        },
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
