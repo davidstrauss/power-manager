@@ -37,25 +37,24 @@ In order:
    - then a short CPU load pulse matched against the 1 Hz port readings;
    - results cached per charger and port; never run on battery;
    - on by default, with a switch in Preferences.
-4. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
+4. **More A2687 settings:** port on/off, charging mode/protocol (including the power cap travel mode needs), screen-off timeout, screen orientation. Each is tested with `prime-ctl` before the app uses it.
+5. **Travel mode:** caps the charger's total output (default 65 W, editable) so airplane outlets don't trip. Many in-seat outlets allow about 75 W and cut power when that's exceeded.
    - **Automatic** when connected to an airplane Wi-Fi SSID, with an Undo notification. The previous settings come back when leaving that network.
    - **Offered** with a notification when an airplane SSID is only visible, once per network per day.
    - **SSID list:** a built-in starter list, editable, plus "Mark this network as an airplane".
    - **Needs:**
-     - the A2687 power-cap write found and tested with `prime-ctl`;
+     - the power-cap write from item 4;
      - NetworkManager read access (Flatpak `--system-talk-name=org.freedesktop.NetworkManager`);
      - the Background portal.
-5. **Firmware updates** (sign-in required):
-   - check and download through `anker-cloud`;
+6. **Port history:** a short graph of per-port power on the charger page.
+7. **Firmware check without sign-in:** find out whether the Anker app's guest mode gets an anonymous token for update checks. If it does, guest mode gets update checks too.
+8. **Firmware updates:**
+   - check and download through `anker-cloud`; sign-in is required unless item 7 finds a way around it;
    - the BLE transfer from protocol doc §7.4;
    - flash one charger first, behind an explicit warning.
-6. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
+9. **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
+10. **Other Anker Prime models:** A2345 and A91B2 (well decoded in the protocol doc), A1340, then the others once their commands are known.
 
 ## Proposed
 
-Not yet approved:
-
-- **More A2687 settings:** port on/off, charging mode/protocol, screen-off timeout, screen orientation. Each would be tested with `prime-ctl` first.
-- **Firmware check without sign-in:** find out whether the Anker app's guest mode gets an anonymous token for update checks.
-- **Screensaver image upload** (`0x0220`/`0x0221`, documented publicly).
-- **Port history:** a short graph of per-port power on the charger page.
+Nothing pending.
