@@ -47,18 +47,19 @@ Built items. Where something still needs a hardware or real-world check, the ent
 
   - **Known limit:** an A2687 seen only nearby is recognised by its serial prefix (`AQLD`, `ASHD` so far); one advertising another prefix or the generic name `Charging` shows as "model not recognised" and cannot be paired in guest mode. Signed in, the account names its model.
   - Testers with another model: see [`prime-probe`](../tools/prime-probe/README.md#testing-a-model-other-than-the-a2687) (read-only).
+- **Travel mode in the background** (`4c94f7a`): a "Run in Background" preference (off by default) asks the Background portal for permission and autostart (`--background` starts hidden). With it granted, closing the window keeps the app and the Wi-Fi watcher running; travel mode changes connect to the last-opened charger, apply, confirm and disconnect, so no 1 Hz session stays open. Desktop notifications report changes, offers (with "Turn On") and failures. A refusal or a missing portal is shown in the row, and closing then quits as before. "Quit" is in the main menu.
+  - **To verify:** the portal on a real GNOME session (the permission dialog, the autostart entry), the notifications, and the hidden connect, apply and disconnect over Bluetooth.
+- **Airplane network editor** (`2e34e12`): "Airplane Networks…" in the Travel Mode group and on the charger list. Built-in names can be switched off; your own names can be added, edited and removed, each turning travel mode on or only offering it. Your entry wins over a built-in one with the same name; the "Airplane Network" switch adds or removes one of your entries. Older saved marks load as your own entries.
+- **`prime-ctl` model check** (`97950a6`, `6466a02`): after the handshake, the model is identified from the serial number (basic info) and the advertised name through the registry. Anything that changes the charger (writes, bind, flash, screensaver) is refused unless the model is Supported; read-only commands and dry runs work on any model. `--assume-a2687` covers an A2687 with an unknown serial prefix and never overrides another identified model.
 - **Demo mode and screenshots:** a hidden `--demo` switch (or `POWER_MANAGER_DEMO=1`; `travel` for travel mode on) runs the app against a fake backend: one made-up A2687, a fake account, live readings and a pre-filled history, touching no Bluetooth, keyring, network, NetworkManager or saved settings. `task app:screenshots` regenerates [screenshots/](screenshots/) headless, for the README and the AppStream metainfo.
 
 ## Approved
 
-Approved and not built yet. Items 1 and 2 wait on a hardware test of the CLI above; item 6 waits on a tester with another model.
+Approved and not built yet. Items 1 and 2 wait on a hardware test of the CLI above; item 3 waits on a tester with another model.
 
 1. **Firmware updates in the app:** the update check, download and flash in the app's UI, built after the first successful `prime-ctl ota` flash.
 2. **Screensaver upload in the app:** picking, previewing and uploading a picture in the app's UI, built after a successful `prime-ctl screensaver` upload.
-3. **Travel mode in the background:** use the Background portal, so airplane Wi-Fi is noticed while the window is closed (today only while the app runs).
-4. **Airplane network editor:** edit the list of in-flight network names, beyond marking the current network.
-5. **`prime-ctl` model check:** refuse writes to anything but an A2687 (today it assumes one).
-6. **Read-only live view for another model,** for the first one whose handshake and status a tester captures. Blocked until someone with another model runs `prime-probe`.
+3. **Read-only live view for another model,** for the first one whose handshake and status a tester captures. Blocked until someone with another model runs `prime-probe`.
 
 ## Proposed
 
