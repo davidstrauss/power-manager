@@ -1,5 +1,6 @@
 //! The main window: welcome page, charger list and charger page.
 
+use super::airplane_dialog::AirplaneDialog;
 use super::history_chart::HistoryChart;
 use super::port_group::PortGroup;
 use super::sign_in::SignInDialog;
@@ -156,6 +157,10 @@ mod imp {
         #[template_child]
         pub airplane_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub airplane_networks_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub airplane_networks_pref_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
         pub port1: TemplateChild<PortGroup>,
         #[template_child]
         pub port2: TemplateChild<PortGroup>,
@@ -177,6 +182,7 @@ mod imp {
         pub nearby_error: RefCell<Option<String>>,
         pub rows: RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>,
         pub sign_in: RefCell<Option<SignInDialog>>,
+        pub airplane_dialog: RefCell<Option<AirplaneDialog>>,
 
         pub current: RefCell<Option<ChargerEntry>>,
         pub identity: Cell<Option<IdentityKind>>,
@@ -719,7 +725,10 @@ impl Window {
         let pair = gio::ActionEntry::builder("pair")
             .activate(|w: &Self, _, _| w.confirm_pair())
             .build();
-        self.add_action_entries([sign_in, sign_out, guest, refresh, reconnect, pair]);
+        let airplane = gio::ActionEntry::builder("airplane-networks")
+            .activate(|w: &Self, _, _| w.show_airplane_networks())
+            .build();
+        self.add_action_entries([sign_in, sign_out, guest, refresh, reconnect, pair, airplane]);
     }
 
     fn set_action_enabled(&self, name: &str, on: bool) {
@@ -852,6 +861,12 @@ impl Window {
         }
         imp.updating.set(false);
         self.apply_show_history(s.prefs.show_history);
+        let summary = airplane::summary(&airplane::builtin(), &s.airplane);
+        imp.airplane_networks_row.set_subtitle(&summary);
+        imp.airplane_networks_pref_row.set_subtitle(&summary);
+        if let Some(d) = imp.airplane_dialog.borrow().as_ref() {
+            d.update(&s.airplane);
+        }
         imp.state.replace(s);
         self.update_travel();
         self.update_charger_page();
@@ -1401,6 +1416,28 @@ impl Window {
         });
         self.imp().sign_in.replace(Some(d.clone()));
         d.present(Some(self));
+    }
+
+    pub(super) fn show_airplane_networks(&self) {
+        let imp = self.imp();
+        if imp.airplane_dialog.borrow().is_some() {
+            return;
+        }
+        let lists = imp.state.borrow().airplane.clone();
+        let w = self.downgrade();
+        let d = AirplaneDialog::new(lists, move |lists| {
+            if let Some(w) = w.upgrade() {
+                w.send(Cmd::SetAirplaneNetworks(lists));
+            }
+        });
+        let w = self.downgrade();
+        d.dialog().connect_closed(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.imp().airplane_dialog.replace(None);
+            }
+        });
+        imp.airplane_dialog.replace(Some(d.clone()));
+        d.dialog().present(Some(self));
     }
 }
 

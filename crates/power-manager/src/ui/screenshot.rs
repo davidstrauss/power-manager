@@ -6,7 +6,8 @@
 //! display (any, such as Broadway) but no compositor or screen grab.
 //!
 //! * `POWER_MANAGER_SCREENSHOT_PAGE`: `charger` (default), `chargers` or
-//!   `sign-in` (the charger list with the sign-in dialog open).
+//!   `sign-in` (the charger list with the sign-in dialog open) or `airplane`
+//!   (the charger list with the airplane network editor open).
 //! * `POWER_MANAGER_SCREENSHOT_SCROLL`: `top` (default), `ports`, `travel`
 //!   or `history`: the part of the page scrolled to the top.
 //! * `POWER_MANAGER_SCREENSHOT_SIZE`: logical size, default `900x1000`.
@@ -29,6 +30,7 @@ enum Page {
     Charger,
     Chargers,
     SignIn,
+    Airplane,
 }
 
 /// What to capture.
@@ -69,6 +71,7 @@ pub fn plan() -> Option<Plan> {
         page: match var("PAGE").as_deref() {
             Some("chargers") => Page::Chargers,
             Some("sign-in") => Page::SignIn,
+            Some("airplane") => Page::Airplane,
             _ => Page::Charger,
         },
         scroll: var("SCROLL").filter(|s| s != "top"),
@@ -117,7 +120,11 @@ pub fn run(window: &Window, plan: Plan) {
                 w.show_sign_in();
                 true
             }
-            Page::SignIn => false,
+            Page::Airplane if w.is_mapped() => {
+                w.show_airplane_networks();
+                true
+            }
+            Page::SignIn | Page::Airplane => false,
         };
         if done {
             glib::ControlFlow::Break

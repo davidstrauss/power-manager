@@ -6,7 +6,7 @@
 //!   guest mode on/off, chargers paired in guest mode, preferences and the
 //!   "this computer" port cache.
 
-use crate::airplane::normalize;
+use crate::airplane::UserLists;
 use crate::config::{APP_ID, CONFIG_DIR_NAME};
 use crate::model::PairedCharger;
 use crate::travel::{SavedProfile, TravelConfig, TravelLimits};
@@ -234,7 +234,12 @@ pub struct AppState {
     /// By charger serial (or address when the serial is unknown).
     pub this_computer: BTreeMap<String, CachedPort>,
     pub travel: TravelPrefs,
-    /// Wi-Fi networks the user marked as airplane networks.
+    /// The user's own airplane networks and the built-in names they
+    /// switched off.
+    pub airplane: UserLists,
+    /// Networks marked as airplane networks by state files from before the
+    /// airplane network editor; [`load_state`] moves them into `airplane`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub airplane_marked: Vec<String>,
     /// When travel mode was last offered for each airplane network (by
     /// normalized name, in days since 1970).
@@ -242,12 +247,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Mark (`on`) or unmark a Wi-Fi network as an airplane network.
-    pub fn mark_airplane(&mut self, ssid: &str, on: bool) {
-        let n = normalize(ssid);
-        self.airplane_marked.retain(|m| normalize(m) != n);
-        if on && !n.is_empty() {
-            self.airplane_marked.push(ssid.to_string());
+    /// Bring an older state file's fields up to date.
+    fn migrate(&mut self) {
+        for m in std::mem::take(&mut self.airplane_marked) {
+            self.airplane.mark(&m, true);
         }
     }
 
@@ -289,10 +292,12 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn load_state(dir: &Path) -> AppState {
-    fs::read(dir.join("state.json"))
+    let mut s: AppState = fs::read(dir.join("state.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    s.migrate();
+    s
 }
 
 pub fn save_state(dir: &Path, s: &AppState) -> Result<(), String> {
@@ -349,6 +354,7 @@ pub fn save_saved_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::airplane::UserEntry;
 
     #[test]
     fn guest_id_created_once() {
@@ -463,20 +469,68 @@ mod tests {
     }
 
     #[test]
-    fn airplane_marks() {
+    fn airplane_networks_survive_a_restart() {
         let mut s = AppState::default();
-        s.mark_airplane("Condor WiFi", true);
-        s.mark_airplane("condor-wifi", true);
-        assert_eq!(s.airplane_marked, ["condor-wifi"], "one entry per network");
-        s.mark_airplane("CONDOR WIFI", false);
-        assert!(s.airplane_marked.is_empty());
-        s.mark_airplane("!!", true);
-        assert!(s.airplane_marked.is_empty());
+        s.airplane.mark("Condor WiFi", true);
+        s.airplane
+            .save(
+                None,
+                UserEntry {
+                    name: "Sky".into(),
+                    auto: false,
+                },
+            )
+            .unwrap();
+        s.airplane.set_builtin_enabled("Panasonic", false);
         s.travel.auto_ssid = Some("FlyNet".into());
         s.airplane_offers.insert("bawifi".into(), 20000);
         let d = tempfile::tempdir().unwrap();
         save_state(d.path(), &s).unwrap();
         assert_eq!(load_state(d.path()), s);
+        let json = fs::read_to_string(d.path().join("state.json")).unwrap();
+        assert!(
+            !json.contains("airplane_marked"),
+            "the old field is not written"
+        );
+    }
+
+    #[test]
+    fn older_airplane_marks_become_user_entries() {
+        let d = tempfile::tempdir().unwrap();
+        // A state file from before the airplane network editor.
+        fs::write(
+            d.path().join("state.json"),
+            br#"{"airplane_marked": ["Condor WiFi", "condor-wifi", "Panasonic"],
+                 "airplane_offers": {"bawifi": 20000}}"#,
+        )
+        .unwrap();
+        let s = load_state(d.path());
+        assert!(s.airplane_marked.is_empty());
+        assert_eq!(
+            s.airplane.entries,
+            [
+                UserEntry {
+                    name: "Condor WiFi".into(),
+                    auto: true
+                },
+                UserEntry {
+                    name: "Panasonic".into(),
+                    auto: true
+                }
+            ]
+        );
+        assert!(s.airplane.disabled.is_empty());
+        assert_eq!(s.airplane_offers.get("bawifi"), Some(&20000));
+        // Saved again, it reads back the same.
+        save_state(d.path(), &s).unwrap();
+        assert_eq!(load_state(d.path()), s);
+        // An entry without `auto` is automatic, as marks were.
+        fs::write(
+            d.path().join("state.json"),
+            br#"{"airplane": {"entries": [{"name": "Jet"}]}}"#,
+        )
+        .unwrap();
+        assert!(load_state(d.path()).airplane.entries[0].auto);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! keyring work. The UI sends [`Cmd`]s and receives [`Event`]s; nothing here
 //! touches GTK.
 
-use crate::airplane::{self, Matcher, Watch, WifiAction, WifiScan};
+use crate::airplane::{self, Matcher, UserLists, Watch, WifiAction, WifiScan};
 use crate::model::{
     support_of, AccountDevice, EndReason, IdentityKind, NearbyCharger, ThisComputer,
 };
@@ -173,6 +173,9 @@ pub enum Cmd {
         ssid: String,
         on: bool,
     },
+    /// The user's own airplane networks and the built-in names switched
+    /// off, from the airplane network editor.
+    SetAirplaneNetworks(UserLists),
     /// From a session: a confirmed "this computer" port for a charger.
     RememberThisComputer {
         key: String,
@@ -324,7 +327,7 @@ impl Backend {
         Backend {
             ev,
             own,
-            matcher: Matcher::new(&airplane::builtin(), &state.airplane_marked),
+            matcher: Matcher::new(&airplane::builtin(), &state.airplane),
             state,
             dir,
             account: None,
@@ -393,6 +396,17 @@ impl Backend {
         self.travel_to_session();
         for e in events {
             self.emit(e);
+        }
+    }
+
+    /// The user's airplane networks changed: save them, and act on the
+    /// Wi-Fi again with the new list.
+    fn set_airplane(&mut self, lists: UserLists) {
+        self.state.airplane = lists;
+        self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane);
+        self.save_state();
+        if let Some(scan) = self.wifi.clone() {
+            self.on_wifi(scan);
         }
     }
 
@@ -552,13 +566,11 @@ impl Backend {
             }
             Cmd::Wifi(scan) => self.on_wifi(scan),
             Cmd::MarkAirplane { ssid, on } => {
-                self.state.mark_airplane(&ssid, on);
-                self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane_marked);
-                self.save_state();
-                if let Some(scan) = self.wifi.clone() {
-                    self.on_wifi(scan);
-                }
+                let mut lists = self.state.airplane.clone();
+                lists.mark(&ssid, on);
+                self.set_airplane(lists);
             }
+            Cmd::SetAirplaneNetworks(lists) => self.set_airplane(lists),
             Cmd::RememberThisComputer { key, port } => {
                 if self.state.this_computer.get(&key) != Some(&port) {
                     self.state.this_computer.insert(key, port);

@@ -2,12 +2,13 @@
 //! in-flight network names, matching, and what to do about the networks
 //! NetworkManager reports. Pure logic; [`crate::wifi`] reads the networks.
 //!
-//! * Connected to an `auto = true` network (or one the user marked):
+//! * Connected to an `auto = true` network (or one the user added as
+//!   automatic, in the airplane network editor or with the mark switch):
 //!   travel mode turns on, and turns off again on leaving that network.
 //! * An airplane network only in range, or connected to an `auto = false`
 //!   one: travel mode is offered, once per network per day.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// One entry of `data/airplane-ssids.toml`.
@@ -49,8 +50,11 @@ pub enum Kind {
     Auto,
     /// Built in with `auto = false`: only ever offered.
     OfferOnly,
-    /// Marked by the user ("Mark this network as an airplane"): automatic.
+    /// The user's own entry, automatic (also what the "Airplane Network"
+    /// switch adds).
     Marked,
+    /// The user's own entry, offer-only.
+    UserOffer,
 }
 
 impl Kind {
@@ -59,24 +63,192 @@ impl Kind {
     }
 }
 
-/// The built-in list plus the networks the user marked.
+/// A network the user added in the airplane network editor, or marked
+/// with the "Airplane Network" switch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserEntry {
+    /// As the user typed it; matching normalizes it.
+    pub name: String,
+    /// Connecting turns travel mode on; otherwise it is only offered.
+    #[serde(default = "yes")]
+    pub auto: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The user's side of the list: their own entries and the built-in names
+/// they switched off (normalized). Kept in `state.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserLists {
+    pub entries: Vec<UserEntry>,
+    pub disabled: Vec<String>,
+}
+
+/// Why an entry cannot be saved, for the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    /// No letters or digits, so it would match nothing.
+    Empty,
+    /// Another of the user's entries has the same name once normalized.
+    Duplicate(String),
+}
+
+impl NameProblem {
+    pub fn message(&self) -> String {
+        match self {
+            NameProblem::Empty => "Type the network's name.".into(),
+            NameProblem::Duplicate(other) => {
+                format!("“{other}” is already in your list. Matching ignores case, spaces and punctuation.")
+            }
+        }
+    }
+}
+
+impl UserLists {
+    /// The user entry matching `name`, if any.
+    pub fn find(&self, name: &str) -> Option<&UserEntry> {
+        let n = normalize(name);
+        self.entries.iter().find(|e| normalize(&e.name) == n)
+    }
+
+    /// Whether a name can be saved as a user entry, replacing the entry
+    /// named `editing` (when editing rather than adding).
+    pub fn check_name(&self, name: &str, editing: Option<&str>) -> Result<(), NameProblem> {
+        let n = normalize(name);
+        if n.is_empty() {
+            return Err(NameProblem::Empty);
+        }
+        let editing = editing.map(normalize);
+        match self
+            .entries
+            .iter()
+            .find(|e| normalize(&e.name) == n && Some(normalize(&e.name)) != editing)
+        {
+            Some(other) => Err(NameProblem::Duplicate(other.name.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Add `entry`, or replace the entry named `editing` with it, keeping
+    /// its place in the list.
+    pub fn save(&mut self, editing: Option<&str>, entry: UserEntry) -> Result<(), NameProblem> {
+        self.check_name(&entry.name, editing)?;
+        let entry = UserEntry {
+            name: entry.name.trim().to_string(),
+            auto: entry.auto,
+        };
+        let at = editing.and_then(|old| {
+            let o = normalize(old);
+            self.entries.iter().position(|e| normalize(&e.name) == o)
+        });
+        match at {
+            Some(i) => self.entries[i] = entry,
+            None => self.entries.push(entry),
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        let n = normalize(name);
+        self.entries.retain(|e| normalize(&e.name) != n);
+    }
+
+    /// The "Airplane Network" switch: on adds an automatic entry (or makes
+    /// an existing one automatic), off removes the user's entry.
+    pub fn mark(&mut self, ssid: &str, on: bool) {
+        if !on {
+            self.remove(ssid);
+            return;
+        }
+        let n = normalize(ssid);
+        if n.is_empty() {
+            return;
+        }
+        match self.entries.iter_mut().find(|e| normalize(&e.name) == n) {
+            Some(e) => e.auto = true,
+            None => self.entries.push(UserEntry {
+                name: ssid.to_string(),
+                auto: true,
+            }),
+        }
+    }
+
+    pub fn builtin_enabled(&self, name: &str) -> bool {
+        let n = normalize(name);
+        !self.disabled.contains(&n)
+    }
+
+    /// Switch a built-in name on or off.
+    pub fn set_builtin_enabled(&mut self, name: &str, on: bool) {
+        let n = normalize(name);
+        self.disabled.retain(|d| *d != n);
+        if !on && !n.is_empty() {
+            self.disabled.push(n);
+            self.disabled.sort();
+        }
+    }
+}
+
+/// One line about what a network does, for the editor's rows.
+pub fn behaviour(auto: bool) -> &'static str {
+    if auto {
+        "Turns travel mode on"
+    } else {
+        "Only offers travel mode"
+    }
+}
+
+/// The "Airplane Networks" row's subtitle: "21 built-in names on, 2 of
+/// your own".
+pub fn summary(builtin: &[Entry], user: &UserLists) -> String {
+    let on = builtin
+        .iter()
+        .filter(|e| user.builtin_enabled(&e.name))
+        .count();
+    let built_in = if on == builtin.len() {
+        format!("All {on} built-in names on")
+    } else {
+        format!("{on} of {} built-in names on", builtin.len())
+    };
+    match user.entries.len() {
+        0 => format!("{built_in}, none of your own"),
+        n => format!("{built_in}, {n} of your own"),
+    }
+}
+
+/// The built-in list plus the user's entries, without the built-in names
+/// the user switched off.
 #[derive(Clone, Debug)]
 pub struct Matcher {
     entries: BTreeMap<String, Kind>,
 }
 
 impl Matcher {
-    pub fn new(builtin: &[Entry], marked: &[String]) -> Matcher {
+    pub fn new(builtin: &[Entry], user: &UserLists) -> Matcher {
         let mut entries = BTreeMap::new();
         for e in builtin {
+            let n = normalize(&e.name);
+            if user.disabled.contains(&n) {
+                continue;
+            }
             let kind = if e.auto { Kind::Auto } else { Kind::OfferOnly };
-            entries.insert(normalize(&e.name), kind);
+            entries.insert(n, kind);
         }
-        for m in marked {
-            let n = normalize(m);
-            // A user's mark makes a generic name automatic too.
-            if !n.is_empty() && entries.get(&n) != Some(&Kind::Auto) {
-                entries.insert(n, Kind::Marked);
+        // The user's own entry wins over a built-in one of the same name.
+        for u in &user.entries {
+            let n = normalize(&u.name);
+            if !n.is_empty() {
+                entries.insert(
+                    n,
+                    if u.auto {
+                        Kind::Marked
+                    } else {
+                        Kind::UserOffer
+                    },
+                );
             }
         }
         Matcher { entries }
@@ -213,7 +385,16 @@ pub fn mark_row(ssid: &str, kind: Option<Kind>) -> MarkRow {
             true,
             false,
             format!(
-                "“{ssid}” is a known in-flight network: connecting to it turns travel mode on."
+                "“{ssid}” is a known in-flight network: connecting to it turns travel mode on. \
+                 Airplane Networks can switch it off."
+            ),
+        ),
+        Some(Kind::UserOffer) => (
+            false,
+            true,
+            format!(
+                "You added “{ssid}” as offer-only, so travel mode is only offered. Switch on \
+                 to turn travel mode on whenever this computer connects to it."
             ),
         ),
         Some(Kind::Marked) => (
@@ -268,7 +449,20 @@ mod tests {
     }
 
     fn matcher() -> Matcher {
-        Matcher::new(&builtin(), &[])
+        Matcher::new(&builtin(), &UserLists::default())
+    }
+
+    fn user(entries: &[(&str, bool)], disabled: &[&str]) -> UserLists {
+        UserLists {
+            entries: entries
+                .iter()
+                .map(|(n, a)| UserEntry {
+                    name: n.to_string(),
+                    auto: *a,
+                })
+                .collect(),
+            disabled: disabled.iter().map(|d| normalize(d)).collect(),
+        }
     }
 
     #[test]
@@ -306,12 +500,154 @@ mod tests {
     fn marked_networks_are_automatic() {
         let m = Matcher::new(
             &builtin(),
-            &["Condor WiFi".into(), "Panasonic".into(), "".into()],
+            &user(
+                &[("Condor WiFi", true), ("Panasonic", true), ("", true)],
+                &[],
+            ),
         );
         assert_eq!(m.find("condor-wifi"), Some(Kind::Marked));
         assert_eq!(m.find("PANASONIC"), Some(Kind::Marked));
         assert!(Kind::Marked.automatic() && !Kind::OfferOnly.automatic());
+        assert!(!Kind::UserOffer.automatic());
         assert_eq!(m.find("FlyNet"), Some(Kind::Auto));
+    }
+
+    #[test]
+    fn user_entries_and_disabled_built_ins_merge_with_the_list() {
+        let m = Matcher::new(
+            &builtin(),
+            &user(
+                &[
+                    ("Lufthansa FlyNet", false),
+                    ("My Jet", false),
+                    ("Air X", true),
+                ],
+                &["United Wi-Fi", "gogo"],
+            ),
+        );
+        // Switched off: no longer matches, whatever the spelling.
+        assert_eq!(m.find("United_Wi-Fi"), None);
+        assert_eq!(m.find("GOGO"), None);
+        // Others stay.
+        assert_eq!(m.find("DeltaWiFi"), Some(Kind::Auto));
+        assert_eq!(m.find("Viasat"), Some(Kind::OfferOnly));
+        // The user's own entries, case- and punctuation-insensitive.
+        assert_eq!(m.find("my-jet"), Some(Kind::UserOffer));
+        assert_eq!(m.find("AIR_X"), Some(Kind::Marked));
+        // A user entry wins over a built-in name.
+        assert_eq!(m.find("FlyNet"), Some(Kind::Auto));
+        assert_eq!(m.find("lufthansaflynet"), Some(Kind::UserOffer));
+        // A disabled built-in the user also added is theirs.
+        let m = Matcher::new(&builtin(), &user(&[("gogo", true)], &["Gogo"]));
+        assert_eq!(m.find("Gogo"), Some(Kind::Marked));
+        assert_eq!(
+            advise(&m, &scan(Some("Home"), &["United_Wi-Fi"])),
+            Advice::Offer("United_Wi-Fi".into())
+        );
+        let m = Matcher::new(&builtin(), &user(&[], &["United Wi-Fi"]));
+        assert_eq!(
+            advise(&m, &scan(Some("United_Wi-Fi"), &["United_Wi-Fi"])),
+            Advice::Nothing
+        );
+    }
+
+    #[test]
+    fn editing_user_entries() {
+        let mut u = UserLists::default();
+        assert_eq!(
+            u.save(
+                None,
+                UserEntry {
+                    name: "  Air X ".into(),
+                    auto: true
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(u.entries[0].name, "Air X", "trimmed");
+        u.save(
+            None,
+            UserEntry {
+                name: "Sky Net".into(),
+                auto: false,
+            },
+        )
+        .unwrap();
+        // The same name in another spelling is a duplicate ...
+        assert_eq!(
+            u.check_name("air-x", None),
+            Err(NameProblem::Duplicate("Air X".into()))
+        );
+        assert!(NameProblem::Duplicate("Air X".into())
+            .message()
+            .contains("Air X"));
+        // ... unless it is the entry being edited.
+        assert_eq!(u.check_name("AIR X", Some("Air X")), Ok(()));
+        assert!(u.check_name("Sky Net", Some("Air X")).is_err());
+        assert_eq!(u.check_name(" - ", None), Err(NameProblem::Empty));
+        // Editing keeps the entry's place.
+        u.save(
+            Some("Air X"),
+            UserEntry {
+                name: "Air Y".into(),
+                auto: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(u.entries[0].name, "Air Y");
+        assert!(!u.entries[0].auto);
+        assert_eq!(u.entries.len(), 2);
+        assert!(u.find("skynet").is_some());
+        u.remove("SKY-NET");
+        assert_eq!(u.entries.len(), 1);
+        assert_eq!(behaviour(true), "Turns travel mode on");
+    }
+
+    #[test]
+    fn the_mark_switch_adds_and_removes_a_user_entry() {
+        let mut u = UserLists::default();
+        u.mark("Condor WiFi", true);
+        u.mark("condor-wifi", true);
+        assert_eq!(u.entries.len(), 1, "one entry per network");
+        assert_eq!(u.entries[0].name, "Condor WiFi");
+        u.mark("CONDOR WIFI", false);
+        assert!(u.entries.is_empty());
+        u.mark("!!", true);
+        assert!(u.entries.is_empty());
+        // Marking an offer-only entry makes it automatic.
+        u.save(
+            None,
+            UserEntry {
+                name: "Sky".into(),
+                auto: false,
+            },
+        )
+        .unwrap();
+        u.mark("sky", true);
+        assert!(u.entries[0].auto);
+    }
+
+    #[test]
+    fn switching_built_ins_off_and_on() {
+        let mut u = UserLists::default();
+        assert!(u.builtin_enabled("Panasonic"));
+        u.set_builtin_enabled("Panasonic", false);
+        u.set_builtin_enabled("PANASONIC", false);
+        u.set_builtin_enabled("Gogo", false);
+        assert_eq!(u.disabled, ["gogo", "panasonic"]);
+        assert!(!u.builtin_enabled("panasonic"));
+        u.set_builtin_enabled("panasonic", true);
+        assert_eq!(u.disabled, ["gogo"]);
+        assert_eq!(
+            summary(&builtin(), &u),
+            "20 of 21 built-in names on, none of your own"
+        );
+        u.mark("Sky", true);
+        u.set_builtin_enabled("gogo", true);
+        assert_eq!(
+            summary(&builtin(), &u),
+            "All 21 built-in names on, 1 of your own"
+        );
     }
 
     #[test]
@@ -442,5 +778,8 @@ mod tests {
             .subtitle
             .contains("only offered"));
         assert!(mark_row("Condor", Some(Kind::Marked)).active);
+        let r = mark_row("Sky", Some(Kind::UserOffer));
+        assert!(!r.active && r.sensitive);
+        assert!(r.subtitle.contains("offer-only"));
     }
 }

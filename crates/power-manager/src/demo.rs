@@ -301,12 +301,22 @@ impl Demo {
             };
             state.travel.auto_ssid = Some(AIRPLANE_WIFI.into());
             wifi = Some(AIRPLANE_WIFI.to_string());
+            // Something to show in the airplane network editor.
+            state.airplane.mark("Condor WiFi", true);
+            let _ = state.airplane.save(
+                None,
+                airplane::UserEntry {
+                    name: "SkyLounge Guest".into(),
+                    auto: false,
+                },
+            );
+            state.airplane.set_builtin_enabled("Panasonic", false);
         }
         Demo {
             ev,
             scenario,
             started: Instant::now(),
-            matcher: Matcher::new(&airplane::builtin(), &state.airplane_marked),
+            matcher: Matcher::new(&airplane::builtin(), &state.airplane),
             state,
             account: Some(AccountSummary {
                 email: EMAIL.into(),
@@ -332,6 +342,12 @@ impl Demo {
 
     fn state_changed(&self) {
         self.emit(Event::State(self.state.clone()));
+    }
+
+    fn airplane_changed(&mut self) {
+        self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane);
+        self.state_changed();
+        self.show_wifi();
     }
 
     fn show_wifi(&self) {
@@ -464,10 +480,12 @@ impl Demo {
             }
             Cmd::Wifi(_) => {}
             Cmd::MarkAirplane { ssid, on } => {
-                self.state.mark_airplane(&ssid, on);
-                self.matcher = Matcher::new(&airplane::builtin(), &self.state.airplane_marked);
-                self.state_changed();
-                self.show_wifi();
+                self.state.airplane.mark(&ssid, on);
+                self.airplane_changed();
+            }
+            Cmd::SetAirplaneNetworks(lists) => {
+                self.state.airplane = lists;
+                self.airplane_changed();
             }
             Cmd::RememberThisComputer { .. } => {}
         }

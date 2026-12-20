@@ -51,8 +51,9 @@ shot() {
 
 shot charger-light.png 1 charger ports 640x1560 light
 shot charger-dark.png 1 charger ports 640x1560 dark
-shot travel-mode.png travel charger travel 640x520 light
-shot chargers.png 1 chargers top 640x420 light
+shot travel-mode.png travel charger travel 640x580 light
+shot chargers.png 1 chargers top 640x540 light
+shot airplane-networks.png travel airplane top 640x860 light
 
 if command -v oxipng >/dev/null; then
   oxipng -q -o 4 --strip safe "$out"/*.png

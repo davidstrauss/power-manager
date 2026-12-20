@@ -192,6 +192,26 @@
                             </child>
                           </object>
                         </child>
+                        <child>
+                          <object class="AdwPreferencesGroup">
+                            <property name="title">Travel Mode</property>
+                            <property name="description">Connecting to an airplane's Wi-Fi turns travel mode on, or offers it.</property>
+                            <child>
+                              <object class="AdwActionRow" id="airplane_networks_pref_row">
+                                <property name="title">Airplane Networks</property>
+                                <property name="subtitle-lines">0</property>
+                                <property name="activatable">True</property>
+                                <property name="action-name">win.airplane-networks</property>
+                                <child type="suffix">
+                                  <object class="GtkImage">
+                                    <property name="icon-name">go-next-symbolic</property>
+                                    <property name="accessible-role">presentation</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
                       </object>
                     </property>
                   </object>
@@ -394,6 +414,20 @@
                                         <property name="use-markup">False</property>
                                         <property name="subtitle-lines">0</property>
                                         <property name="visible">False</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="AdwActionRow" id="airplane_networks_row">
+                                        <property name="title">Airplane Networks</property>
+                                        <property name="subtitle-lines">0</property>
+                                        <property name="activatable">True</property>
+                                        <property name="action-name">win.airplane-networks</property>
+                                        <child type="suffix">
+                                          <object class="GtkImage">
+                                            <property name="icon-name">go-next-symbolic</property>
+                                            <property name="accessible-role">presentation</property>
+                                          </object>
+                                        </child>
                                       </object>
                                     </child>
                                   </object>

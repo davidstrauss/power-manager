@@ -29,7 +29,9 @@ The app never sends anything to a model that has not been tested. Other Anker de
   <img src="docs/screenshots/charger-dark.png" width="49%" alt="The same charger page in the dark style: C1 (this computer) at about 62 W, C2 at about 16 W, C3 idle, and the 10-minute power graph">
 </p>
 
-<img src="docs/screenshots/travel-mode.png" width="640" alt="Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends">
+<img src="docs/screenshots/travel-mode.png" width="640" alt="Travel mode switched on by the airplane Wi-Fi United_Wi-Fi, with 45 W for the laptop port within a 65 W total budget; the applied limits read C1 45 W (this computer), C2 20 W, C3 off, and the user's own charging setup is saved to come back when travel mode ends; below, the Airplane Network switch and the Airplane Networks row">
+
+<img src="docs/screenshots/airplane-networks.png" width="560" alt="The Airplane Networks editor: the user's own networks, Condor WiFi (turns travel mode on) and SkyLounge Guest (only offers travel mode), each with edit and remove buttons, and below them the built-in in-flight network names with their airlines, each with a switch">
 
 The screenshots come from the app's demo mode (a made-up charger and account); `task app:screenshots` regenerates them.
 
