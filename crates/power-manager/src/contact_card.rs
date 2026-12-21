@@ -1,7 +1,7 @@
 //! The contact card: a lost-and-found picture for the charger's screen,
 //! with a QR code that adds the owner as a phone contact.
 //!
-//! The pure parts live here: the saved fields, the vCard in the QR code,
+//! The pure parts live here: the saved fields, the MECARD in the QR code,
 //! the suggestions read from Git's configuration, and the layout of the
 //! 240×240 picture. [`render`] draws it with Cairo and Pango.
 
@@ -63,8 +63,8 @@ impl ContactCard {
 
     /// What the QR code holds: every field filled in, shown as text or not.
     /// `None` with every field empty.
-    pub fn vcard(&self) -> Option<String> {
-        vcard(self.name(), self.email(), self.phone())
+    pub fn mecard(&self) -> Option<String> {
+        mecard(self.name(), self.email(), self.phone())
     }
 
     /// The text lines drawn above the QR code, from top to bottom.
@@ -85,66 +85,38 @@ impl ContactCard {
 }
 
 // ---------------------------------------------------------------------------
-// vCard
+// MECARD
 
-/// Escape a vCard 3.0 text value: backslash, comma, semicolon, and newlines.
+/// Escape a MECARD value: backslash, semicolon, comma, and colon.
 pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ',' => out.push_str("\\,"),
-            ';' => out.push_str("\\;"),
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                out.push_str("\\n");
-            }
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
+    for c in value.chars() {
+        if matches!(c, '\\' | ';' | ',' | ':') {
+            out.push('\\');
         }
+        out.push(c);
     }
     out
 }
 
-/// A full name as (family name, given names): the last word is taken as
-/// the family name; a single word is a given name.
-pub fn split_name(full: &str) -> (&str, &str) {
-    let full = full.trim();
-    match full.rsplit_once(char::is_whitespace) {
-        Some((given, family)) => (family, given.trim_end()),
-        None => ("", full),
-    }
-}
-
-/// A minimal vCard 3.0 for the QR code, `None` when every field is empty.
+/// A contact as a MECARD for the QR code, `None` when every field is empty.
 ///
-/// Every line, `END:VCARD` included, ends in CRLF, as RFC 2426 requires:
-/// some phone scanners, iOS among them, are strict about it, and the extra
-/// byte per line rarely changes the QR version. No line is folded.
-pub fn vcard(name: &str, email: &str, phone: &str) -> Option<String> {
+/// MECARD is much shorter than a vCard, so the QR code stays small, and
+/// the iPhone and Android cameras both offer to add it as a contact. Empty
+/// fields are left out; the name goes in `N` as written, and the phone as
+/// typed.
+pub fn mecard(name: &str, email: &str, phone: &str) -> Option<String> {
     let (name, email, phone) = (name.trim(), email.trim(), phone.trim());
     if name.is_empty() && email.is_empty() && phone.is_empty() {
         return None;
     }
-    let (family, given) = split_name(name);
-    // FN may not be empty: without a name, the email or phone stands in.
-    let shown = [name, email, phone]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .unwrap_or_default();
-    let mut v = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\n");
-    v.push_str(&format!("N:{};{};;;\r\n", escape(family), escape(given)));
-    v.push_str(&format!("FN:{}\r\n", escape(shown)));
-    if !email.is_empty() {
-        v.push_str(&format!("EMAIL:{}\r\n", escape(email)));
+    let mut v = String::from("MECARD:");
+    for (key, value) in [("N", name), ("TEL", phone), ("EMAIL", email)] {
+        if !value.is_empty() {
+            v.push_str(&format!("{key}:{};", escape(value)));
+        }
     }
-    if !phone.is_empty() {
-        v.push_str(&format!("TEL:{}\r\n", escape(phone)));
-    }
-    v.push_str("END:VCARD\r\n");
+    v.push(';');
     Some(v)
 }
 
@@ -469,39 +441,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_vcard_text() {
-        assert_eq!(escape(r"a\b,c;d"), r"a\\b\,c\;d");
-        assert_eq!(escape("one\ntwo\r\nthree\rfour"), r"one\ntwo\nthree\nfour");
+    fn escapes_mecard_text() {
+        assert_eq!(escape(r"a\b,c;d:e"), r"a\\b\,c\;d\:e");
         assert_eq!(escape("Zoë Ñandú"), "Zoë Ñandú");
+        // Every field is escaped; the name stays whole, commas and all.
+        assert_eq!(
+            mecard("Smith, Jr; A\\B", "a:b@example.com", "+1;2").unwrap(),
+            r"MECARD:N:Smith\, Jr\; A\\B;TEL:+1\;2;EMAIL:a\:b@example.com;;"
+        );
     }
 
     #[test]
-    fn builds_a_minimal_vcard() {
+    fn builds_a_mecard() {
         assert_eq!(
-            vcard("Alex Example", "alex@example.com", "+1 415-555-0132").unwrap(),
-            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example;Alex;;;\r\nFN:Alex Example\r\n\
-             EMAIL:alex@example.com\r\nTEL:+1 415-555-0132\r\nEND:VCARD\r\n"
+            mecard("Alex Example", "alex@example.com", "+1 415-555-0132").unwrap(),
+            "MECARD:N:Alex Example;TEL:+1 415-555-0132;EMAIL:alex@example.com;;"
         );
-        // Empty fields are left out; FN is never empty.
+        // Empty fields are left out; the rest is trimmed.
         assert_eq!(
-            vcard("", " alex@example.com ", "").unwrap(),
-            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:alex@example.com\r\n\
-             EMAIL:alex@example.com\r\nEND:VCARD\r\n"
-        );
-        assert_eq!(vcard(" ", "", ""), None);
-        // Names: the last word is the family name; specials are escaped.
-        assert_eq!(
-            vcard("Mary Ann van Dyke", "", "1").unwrap().lines().nth(2),
-            Some("N:Dyke;Mary Ann van;;;")
+            mecard("", " alex@example.com ", "").unwrap(),
+            "MECARD:EMAIL:alex@example.com;;"
         );
         assert_eq!(
-            vcard("Cher", "", "").unwrap().lines().nth(2),
-            Some("N:;Cher;;;")
+            mecard("Mary Ann van Dyke", "", "1").unwrap(),
+            "MECARD:N:Mary Ann van Dyke;TEL:1;;"
         );
-        assert_eq!(
-            vcard("Smith, Jr; A\\B", "", "").unwrap().lines().nth(3),
-            Some(r"FN:Smith\, Jr\; A\\B")
-        );
+        assert_eq!(mecard(" ", "", ""), None);
     }
 
     #[test]
@@ -524,7 +489,7 @@ mod tests {
             ]
         );
         // The QR code keeps every field, shown or not.
-        assert!(c.vcard().unwrap().contains("EMAIL:alex@example.com"));
+        assert!(c.mecard().unwrap().contains("EMAIL:alex@example.com;"));
     }
 
     #[test]
@@ -649,7 +614,7 @@ mod tests {
 
     #[test]
     fn layout_keeps_text_off_the_qr_code() {
-        // A typical card: version 6 at L is 41 modules wide.
+        // A longer card: version 6 at L is 41 modules wide.
         let l = layout(41, &full_lines());
         assert_eq!(l.module, 4);
         assert!(l.kept.iter().all(|k| *k));

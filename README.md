@@ -31,7 +31,7 @@ The app never sends anything to a model that has not been tested. Other Anker de
 
 | Contact card | On the charger's screen |
 |:---:|:---:|
-| ![The Screen Picture group with the source set to Contact Card: the heading If Found, Please Contact, the name Alex Example, the email alex@example.com, and the phone number +1 415-555-0132, each shown as text; below, a 240 by 240 preview with the name in large type, the email, the phone number, and a QR code that adds Alex as a contact (QR code version 6-L, 4 px per module; the heading is left out to keep the code large enough), the note to scan the preview with a phone's camera before uploading, and an Upload to Charger button](docs/screenshots/contact-card.png) | ![The contact card as the charger's screen shows it, enlarged 2 times: Alex Example in bold, alex@example.com, and +1 415-555-0132 above a black and white QR code that fills the lower part of the screen](docs/screenshots/contact-card-on-charger.png) |
+| ![The Screen Picture group with the source set to Contact Card: the heading If Found, Please Contact, the name Alex Example, the email alex@example.com, and the phone number +1 415-555-0132, each shown as text; below, a 240 by 240 preview with the heading, the name in large type, the email, the phone number, and a contact (MECARD) QR code that adds Alex as a contact (QR code version 5-M, 4 px per module), the note to scan the preview with a phone's camera before uploading, and an Upload to Charger button](docs/screenshots/contact-card.png) | ![The contact card as the charger's screen shows it, enlarged 2 times: the heading If Found, Please Contact, Alex Example in bold, alex@example.com, and +1 415-555-0132 above a black and white QR code that fills the lower part of the screen](docs/screenshots/contact-card-on-charger.png) |
 
 | Travel mode | Airplane networks |
 |:---:|:---:|
@@ -72,7 +72,7 @@ flatpak run net.davidstrauss.PowerManager
 - A charger answers only to the account it's bound to:
   - **Signing in** works with chargers added to your Anker account in the Anker app.
   - **Guest mode** pairs chargers to this computer instead. Pairing needs a Bluetooth reset of the charger (hold its button for 7 s), and it takes the charger away from the Anker phone app.
-- **Contact Card** (under Screen Picture on the charger page) makes a lost-and-found picture for the charger's screen: your name, email, and phone number, with a QR code that adds you as a contact.
+- **Contact Card** (under Screen Picture on the charger page) makes a lost-and-found picture for the charger's screen: your name, email, and phone number, with a contact (MECARD) QR code that iPhone and Android cameras read to add you as a contact.
 - **Run in Background** (under Travel Mode on the charger list) keeps watching for airplane Wi-Fi with the window closed and starts the app at login, after the system asks you. With the window closed it connects to the charger opened last only to apply or end travel mode, then disconnects. Quit from the main menu or with Ctrl+Q.
 
 ## Command-line tools

@@ -60,7 +60,7 @@ fn drawing_error(e: impl std::fmt::Display) -> String {
 /// for a QR code.
 pub fn draw(card: &ContactCard) -> Result<Drawn, String> {
     let data = card
-        .vcard()
+        .mecard()
         .ok_or("Fill in a name, an email address, or a phone number.")?;
     let at_m = qr(&data, EcLevel::M);
     let at_l = qr(&data, EcLevel::L).ok_or("The details are too long for a QR code.")?;
@@ -201,8 +201,9 @@ mod tests {
         let card = example();
         let d = draw(&card).unwrap();
         assert_eq!(d.rgb.len(), (SIDE * SIDE * 3) as usize);
-        assert_eq!((d.version, d.ec, d.module, d.left_out), (6, Ec::L, 4, 1));
-        assert_eq!(decode(&d), card.vcard().unwrap());
+        // Every line fits, the heading included.
+        assert_eq!((d.version, d.ec, d.module, d.left_out), (5, Ec::M, 4, 0));
+        assert_eq!(decode(&d), card.mecard().unwrap());
 
         // The QR code and its quiet zone hold only black and white, and the
         // top of the quiet zone is white all across: no text reaches it.
@@ -237,7 +238,7 @@ mod tests {
         let d = draw(&card).unwrap();
         assert_eq!(d.ec, Ec::M);
         assert!(d.module >= 4);
-        assert_eq!(decode(&d), card.vcard().unwrap());
+        assert_eq!(decode(&d), card.mecard().unwrap());
     }
 
     #[test]
@@ -248,7 +249,7 @@ mod tests {
         };
         let d = draw(&card).unwrap();
         assert!(d.module >= 4, "{d:?}");
-        assert_eq!(decode(&d), card.vcard().unwrap());
+        assert_eq!(decode(&d), card.mecard().unwrap());
     }
 
     #[test]
@@ -269,6 +270,6 @@ mod tests {
         let mut img =
             rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| back[y * side + x]);
         let grids = img.detect_grids();
-        assert_eq!(grids[0].decode().unwrap().1, card.vcard().unwrap());
+        assert_eq!(grids[0].decode().unwrap().1, card.mecard().unwrap());
     }
 }
